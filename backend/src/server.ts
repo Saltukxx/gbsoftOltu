@@ -1,3 +1,5 @@
+// Load environment variables before any other module reads process.env
+import 'dotenv/config';
 import { server } from './app';
 import { logger } from '@/services/logger';
 import { connectDatabase } from '@/db';

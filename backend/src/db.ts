@@ -2,12 +2,9 @@ import { PrismaClient } from "@prisma/client";
 import { logger } from '@/services/logger';
 
 // Database configuration with connection pooling and security settings
+// The datasource URL comes from DATABASE_URL (schema.prisma env("DATABASE_URL")),
+// resolved when the client connects, so importing this module never throws.
 const prisma = new PrismaClient({
-  datasources: {
-    db: {
-      url: process.env.DATABASE_URL,
-    },
-  },
   log: [
     {
       emit: 'event',

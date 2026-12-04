@@ -40,7 +40,7 @@ export const handleValidationErrors = (
       field: error.type === 'field' ? error.path : 'unknown',
       message: error.msg,
       value: error.type === 'field' ? error.value : undefined,
-      location: error.location,
+      location: error.type === 'field' ? error.location : undefined,
     }));
 
     logger.warn('Validation failed', {
@@ -62,7 +62,7 @@ export const handleValidationErrors = (
 };
 
 // Shift validation rules
-export const validateShiftGeneration: ValidationChain[] = [
+export const validateShiftGeneration: Array<ValidationChain | typeof handleValidationErrors> = [
   body('employees')
     .isArray({ min: 1 })
     .withMessage('At least one employee is required')
@@ -121,7 +121,7 @@ export const validateShiftGeneration: ValidationChain[] = [
   handleValidationErrors,
 ];
 
-export const validateShiftUpdate: ValidationChain[] = [
+export const validateShiftUpdate: Array<ValidationChain | typeof handleValidationErrors> = [
   param('shiftId').isUUID().withMessage('Invalid shift ID format'),
   body('day')
     .optional()
@@ -160,7 +160,7 @@ export const validateShiftUpdate: ValidationChain[] = [
 ];
 
 // Vehicle telemetry validation
-export const validateVehicleTelemetry: ValidationChain[] = [
+export const validateVehicleTelemetry: Array<ValidationChain | typeof handleValidationErrors> = [
   body('vehicle_id').isUUID().withMessage('Invalid vehicle ID format'),
   body('location.latitude')
     .isFloat({ min: -90, max: 90 })
@@ -233,7 +233,7 @@ export const audioUpload = multer({
 });
 
 // Message validation
-export const validateMessage: ValidationChain[] = [
+export const validateMessage: Array<ValidationChain | typeof handleValidationErrors> = [
   body('conversation_id')
     .optional()
     .isUUID()
@@ -273,12 +273,12 @@ export const validateMessage: ValidationChain[] = [
 ];
 
 // Parameter validation helpers
-export const validateUUID = (paramName: string): ValidationChain[] => [
+export const validateUUID = (paramName: string): Array<ValidationChain | typeof handleValidationErrors> => [
   param(paramName).isUUID().withMessage(`Invalid ${paramName} format`),
   handleValidationErrors,
 ];
 
-export const validatePagination: ValidationChain[] = [
+export const validatePagination: Array<ValidationChain | typeof handleValidationErrors> = [
   query('page').optional().isInt({ min: 1 }).withMessage('Page must be a positive integer'),
   query('limit')
     .optional()

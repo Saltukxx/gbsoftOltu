@@ -1,3 +1,4 @@
+import { SEED_PASSWORDS } from '../src/database/seedCredentials';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 
@@ -5,12 +6,12 @@ const prisma = new PrismaClient();
 
 // Expected credentials
 const expectedCredentials = [
-  { email: 'president@oltubelediyesi.gov.tr', password: 'president123', name: 'President' },
-  { email: 'admin@oltubelediyesi.gov.tr', password: 'admin123', name: 'Admin' },
-  { email: 'supervisor@oltubelediyesi.gov.tr', password: 'supervisor123', name: 'Supervisor' },
-  { email: 'ahmet.yilmaz@oltubelediyesi.gov.tr', password: 'operator123', name: 'Operator 1' },
-  { email: 'fatma.kaya@oltubelediyesi.gov.tr', password: 'operator123', name: 'Operator 2' },
-  { email: 'messenger@oltubelediyesi.gov.tr', password: 'messenger123', name: 'Messenger' },
+  { email: 'president@oltubelediyesi.gov.tr', password: SEED_PASSWORDS.president, name: 'President' },
+  { email: 'admin@oltubelediyesi.gov.tr', password: SEED_PASSWORDS.admin, name: 'Admin' },
+  { email: 'supervisor@oltubelediyesi.gov.tr', password: SEED_PASSWORDS.supervisor, name: 'Supervisor' },
+  { email: 'ahmet.yilmaz@oltubelediyesi.gov.tr', password: SEED_PASSWORDS.operator, name: 'Operator 1' },
+  { email: 'fatma.kaya@oltubelediyesi.gov.tr', password: SEED_PASSWORDS.operator, name: 'Operator 2' },
+  { email: 'messenger@oltubelediyesi.gov.tr', password: SEED_PASSWORDS.messenger, name: 'Messenger' },
 ];
 
 async function verifyAndFixPasswords() {
@@ -68,12 +69,12 @@ async function verifyAndFixPasswords() {
       });
       
       if (userRecord) {
-        const isValid = await bcrypt.compare('user123', userRecord.password);
+        const isValid = await bcrypt.compare(SEED_PASSWORDS.user, userRecord.password);
         if (isValid) {
           console.log(`✅ ${user.firstName} ${user.lastName} (${user.email}): Password is correct`);
         } else {
           console.log(`⚠️  ${user.firstName} ${user.lastName} (${user.email}): Password mismatch - fixing...`);
-          const hashedPassword = await bcrypt.hash('user123', 10);
+          const hashedPassword = await bcrypt.hash(SEED_PASSWORDS.user, 10);
           await prisma.user.update({
             where: { email: user.email },
             data: { password: hashedPassword },

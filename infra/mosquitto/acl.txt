@@ -1,14 +1,15 @@
-# MQTT Access Control List
-# Define topic permissions for different users
+# MQTT Access Control List (contract C7)
+# Unmatched topics are denied by default, so no explicit "deny #" rule is needed
+# (a "topic deny #" under a user section would also deny that user everything).
+#
+# The backend username below is replaced at container start with
+# $MQTT_BACKEND_USERNAME by mosquitto/entrypoint.sh.
 
-# Backend service can read/write all topics
+# Backend service: full access (reads all vehicle topics, publishes its status)
 user backend-service
 topic readwrite #
 
-# Vehicles can only publish their own telemetry and subscribe to their commands
-pattern read vehicles/%u/commands/+
-pattern write vehicles/%u/telemetry/+
+# Vehicles: MQTT username == vehicleId; may only publish to their own topics
+pattern write vehicles/%u/telemetry
+pattern write vehicles/%u/alerts
 pattern write vehicles/%u/status
-
-# Deny access to all other topics by default
-topic deny #

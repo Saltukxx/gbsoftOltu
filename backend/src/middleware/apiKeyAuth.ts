@@ -2,9 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { logger } from '@/services/logger';
 import { securityAudit, SecurityEventType, SecurityEventSeverity } from '@/services/securityAudit';
 import crypto from 'crypto';
-import Redis from 'ioredis';
-
-const redis = new Redis(process.env.REDIS_URL || "redis://redis:6379");
+import { redis } from '@/services/redis';
 
 interface APIKeyRequest extends Request {
   apiKey?: {
@@ -58,7 +56,7 @@ export const apiKeyAuth = async (
           reason: 'Invalid API key',
           endpoint: req.originalUrl,
           method: req.method,
-          keyPrefix: apiKey.substring(0, 8) + '...'
+          keyPrefix: `${apiKey.substring(0, 8)}...`
         }
       }, req);
 

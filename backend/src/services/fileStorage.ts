@@ -9,6 +9,7 @@ import {
   deleteAudioFileFromS3, 
   isS3Available 
 } from './s3Storage';
+import { resolveAudioFileType, safeAudioBaseName } from '@/utils/audioMime';
 
 const writeFile = promisify(fs.writeFile);
 const mkdir = promisify(fs.mkdir);
@@ -18,23 +19,6 @@ const access = promisify(fs.access);
 // Storage directory (relative to project root) - used as fallback when S3 is not available
 const STORAGE_DIR = process.env.STORAGE_DIR || path.join(process.cwd(), 'storage');
 const AUDIO_DIR = path.join(STORAGE_DIR, 'audio');
-
-/**
- * Sanitize filename to prevent directory traversal and other attacks
- */
-function sanitizeFilename(filename: string): string {
-  // Remove directory traversal sequences and dangerous characters
-  const cleaned = filename
-    .replace(/[\/\\:*?"<>|]/g, '_') // Replace dangerous characters
-    .replace(/\.\./g, '_') // Replace directory traversal sequences
-    .replace(/^\.+/, '') // Remove leading dots
-    .replace(/\.+$/, '') // Remove trailing dots
-    .replace(/\s+/g, '_') // Replace spaces with underscores
-    .substring(0, 100); // Limit length
-  
-  // Ensure filename is not empty after sanitization
-  return cleaned || crypto.randomBytes(8).toString('hex');
-}
 
 /**
  * Validate and sanitize relative path to prevent directory traversal
@@ -59,20 +43,6 @@ function validateRelativePath(relativePath: string): string {
   }
   
   return normalizedPath;
-}
-
-/**
- * Validate file extension against allowed types
- */
-function validateFileExtension(filename: string, mimetype: string): void {
-  const allowedExtensions = ['mp3', 'wav', 'ogg', 'webm', 'm4a'];
-  const allowedMimeTypes = ['audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/webm', 'audio/mp4'];
-  
-  const ext = path.extname(filename).toLowerCase().substring(1);
-  
-  if (!allowedExtensions.includes(ext) || !allowedMimeTypes.includes(mimetype)) {
-    throw new Error(`Unsupported file type: ${ext} (${mimetype})`);
-  }
 }
 
 /**
@@ -103,13 +73,14 @@ export async function saveAudioFile(
   mimetype: string
 ): Promise<{ path: string; fullPath: string }> {
   try {
-    // Validate file extension and mimetype
-    validateFileExtension(filename, mimetype);
+    // Validate mimetype (parameters like ";codecs=opus" allowed) and resolve the
+    // extension (derived from the mimetype when the name has none)
+    const { mimeType, ext: resolvedExt } = resolveAudioFileType(filename, mimetype);
     
     // Use S3 if available
     if (isS3Available()) {
       // S3 implementation already handles sanitization
-      const { path: s3Path, url } = await saveAudioFileToS3(buffer, filename, mimetype);
+      const { path: s3Path, url } = await saveAudioFileToS3(buffer, filename, mimeType);
       return {
         path: s3Path,
         fullPath: url,
@@ -120,10 +91,7 @@ export async function saveAudioFile(
     // Generate unique filename with proper sanitization
     const timestamp = Date.now();
     const randomSuffix = crypto.randomBytes(4).toString('hex');
-    const sanitizedFilename = sanitizeFilename(filename);
-    const ext = path.extname(sanitizedFilename) || '.webm';
-    
-    const safeFilename = `${timestamp}_${randomSuffix}_${path.basename(sanitizedFilename, ext)}${ext}`;
+    const safeFilename = `${timestamp}_${randomSuffix}_${safeAudioBaseName(filename)}.${resolvedExt}`;
     
     // Validate the generated filename doesn't contain dangerous sequences
     if (safeFilename.includes('..') || safeFilename.includes('/') || safeFilename.includes('\\')) {
@@ -147,7 +115,7 @@ export async function saveAudioFile(
     logger.info('Audio file saved to local storage', {
       filename: safeFilename,
       size: buffer.length,
-      mimetype,
+      mimetype: mimeType,
       path: relativePath,
       sanitizedFrom: filename,
     });

@@ -12,7 +12,10 @@ const isDevelopment = process.env.NODE_ENV !== 'production';
 
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: isDevelopment ? 20 : 5, // 20 attempts in dev, 5 in production
+  // 20 attempts in dev, 5 in production (override with AUTH_RATE_LIMIT_MAX)
+  max: parseInt(process.env.AUTH_RATE_LIMIT_MAX || (isDevelopment ? '20' : '5'), 10),
+  // Only failed attempts count, so many users behind one NAT can still log in
+  skipSuccessfulRequests: true,
   message: {
     success: false,
     error: 'Too many login attempts, please try again later',
@@ -42,6 +45,30 @@ export const authLimiter = rateLimit({
   }
   // Note: Uses default memory store which resets on server restart
   // In production with multiple servers, consider using Redis store
+});
+
+/**
+ * Rate limiter for the token refresh endpoint
+ * Separate from login so token refreshes never lock users out of login (and vice versa)
+ */
+export const refreshLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: parseInt(process.env.REFRESH_RATE_LIMIT_MAX || '60', 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    logger.warn('Refresh rate limit exceeded', {
+      ip: req.ip,
+      userAgent: req.get('User-Agent')
+    });
+
+    res.status(429).json({
+      success: false,
+      error: 'Too many token refresh requests, please try again later',
+      code: 'RATE_LIMIT_EXCEEDED',
+      retryAfter: '15 minutes'
+    });
+  }
 });
 
 /**
@@ -170,6 +197,7 @@ export const aiServiceLimiter = rateLimit({
 
 export default {
   authLimiter,
+  refreshLimiter,
   apiLimiter,
   passwordResetLimiter,
   uploadLimiter,

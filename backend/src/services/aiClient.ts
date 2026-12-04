@@ -1,36 +1,159 @@
 import axios, { AxiosInstance } from 'axios';
 import { logger } from '@/services/logger';
 
+/**
+ * Emission factors in kg per liter of fuel burned (tailpipe, direct emissions).
+ * CO2: diesel 2.68 kg/L, gasoline 2.31 kg/L (standard IPCC/DEFRA values).
+ * HYBRID vehicles burn gasoline, so the gasoline factor is applied to the liters
+ * actually consumed. ELECTRIC vehicles have no direct emissions.
+ */
+export const EMISSION_FACTORS_KG_PER_L: Record<string, { CO2: number; NOx: number; PM: number }> = {
+  DIESEL: { CO2: 2.68, NOx: 0.02, PM: 0.001 },
+  GASOLINE: { CO2: 2.31, NOx: 0.01, PM: 0.0002 },
+  HYBRID: { CO2: 2.31, NOx: 0.01, PM: 0.0002 },
+  ELECTRIC: { CO2: 0, NOx: 0, PM: 0 },
+};
+
+/** Timeouts (ms) per operation. Shift generation runs a solver and may take up to ~60s. */
+export const AI_TIMEOUTS = {
+  generateShifts: 90_000,
+  default: 30_000,
+  health: 5_000,
+};
+
+export class AIServiceUnavailableError extends Error {
+  code = 'AI_SERVICE_UNAVAILABLE';
+  constructor(operationName: string, public cause?: unknown) {
+    super(`AI service unavailable for ${operationName}`);
+    this.name = 'AIServiceUnavailableError';
+  }
+}
+
+// ---- Response types (mirror ai-service/schemas/*.py field-for-field) ----
+
+export interface ShiftAssignment {
+  employee_id: string;
+  employee_name: string;
+  day: string;
+  slot: 'MORNING' | 'AFTERNOON' | 'NIGHT';
+  confidence: number;
+  required_skills?: string[] | null;
+}
+
+export interface ShiftGenerateResponse {
+  schedule: ShiftAssignment[];
+  metrics: {
+    efficiency_score: number;
+    fairness_score: number;
+    constraint_violations: number;
+    coverage_percentage: number;
+    total_hours_assigned: number;
+    optimization_time_seconds: number;
+  };
+  violations: string[];
+  recommendations: string[];
+  alternative_solutions?: Record<string, unknown>[] | null;
+}
+
+export interface FuelPredictionResponse {
+  vehicle_id: string;
+  prediction_period: Record<string, string>;
+  predicted_consumption: number;
+  consumption_breakdown: Record<string, number>;
+  confidence_interval: Record<string, number>;
+  efficiency_metrics: Record<string, number>;
+  recommendations: string[];
+  cost_estimation?: Record<string, number> | null;
+}
+
+export interface EmissionEstimateResponse {
+  estimation_period: Record<string, string>;
+  total_emissions: Record<string, number>;
+  emissions_by_vehicle: Record<string, Record<string, number>>;
+  emissions_by_fuel_type: Record<string, Record<string, number>>;
+  daily_breakdown: Record<string, unknown>[];
+  benchmarks: Record<string, number>;
+  reduction_potential: Record<string, number>;
+}
+
+/**
+ * Deterministic emissions estimate from fuel data using EMISSION_FACTORS_KG_PER_L.
+ * Shape matches EmissionEstimateResponse so callers can treat it like an AI response.
+ */
+export function computeFallbackEmissions(request: any): EmissionEstimateResponse {
+  const vehicles: any[] = Array.isArray(request?.vehicles) ? request.vehicles : [];
+  const total = { CO2: 0, NOx: 0, PM: 0 };
+  const byVehicle: Record<string, Record<string, number>> = {};
+  const byFuel: Record<string, Record<string, number>> = {};
+  const daily: Record<string, number> = {};
+
+  for (const v of vehicles) {
+    const fuelType = String(v.fuel_type || 'DIESEL').toUpperCase();
+    const factors = EMISSION_FACTORS_KG_PER_L[fuelType] ?? EMISSION_FACTORS_KG_PER_L.DIESEL;
+    const data: any[] = Array.isArray(v.fuel_consumption_data) ? v.fuel_consumption_data : [];
+    let liters = 0;
+    for (const d of data) {
+      const l = Number(d?.fuel_consumed) || 0;
+      liters += l;
+      if (d?.date) daily[String(d.date)] = (daily[String(d.date)] || 0) + l * factors.CO2;
+    }
+    const e = { CO2: liters * factors.CO2, NOx: liters * factors.NOx, PM: liters * factors.PM };
+    byVehicle[String(v.vehicle_id)] = { ...e, fuel_consumed: liters };
+    const f = (byFuel[fuelType] = byFuel[fuelType] || { CO2: 0, NOx: 0, PM: 0 });
+    f.CO2 += e.CO2;
+    f.NOx += e.NOx;
+    f.PM += e.PM;
+    total.CO2 += e.CO2;
+    total.NOx += e.NOx;
+    total.PM += e.PM;
+  }
+
+  return {
+    estimation_period: {
+      start_date: String(request?.time_period?.start_date ?? ''),
+      end_date: String(request?.time_period?.end_date ?? ''),
+    },
+    total_emissions: total,
+    emissions_by_vehicle: byVehicle,
+    emissions_by_fuel_type: byFuel,
+    daily_breakdown: Object.entries(daily)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, CO2]) => ({ date, CO2 })),
+    benchmarks: {},
+    reduction_potential: {},
+  };
+}
+
 export class AIServiceClient {
   private client: AxiosInstance;
   private baseUrl: string;
-  private isHealthy: boolean = true;
   private lastHealthCheck: Date = new Date();
   private healthCheckInterval: number = 30000; // 30 seconds
-  private consecutiveFailures: number = 0;
+  private healthTimer: NodeJS.Timeout | null = null;
+  // Separate counters: health pings never reset operation failures and vice versa.
+  private healthCheckFailures: number = 0;
+  private operationFailures: number = 0;
+  private lastOperationFailureAt: number = 0;
   private maxFailures: number = 5;
+  // After the breaker opens, allow a retry once this cool-down has elapsed (half-open).
+  private circuitCooldownMs: number = 30000;
 
   constructor() {
     this.baseUrl = process.env.AI_SERVICE_URL || 'http://localhost:8000';
     const apiKey = process.env.AI_SERVICE_API_KEY;
-    
+
     this.client = axios.create({
       baseURL: this.baseUrl,
-      timeout: 30000,
+      timeout: AI_TIMEOUTS.default,
       headers: {
         'Content-Type': 'application/json',
         ...(apiKey && { 'Authorization': `Bearer ${apiKey}` }),
       },
     });
 
-    // Request interceptor
     this.client.interceptors.request.use(
       (config) => {
-        logger.debug('AI Service Request:', {
-          method: config.method?.toUpperCase(),
-          url: config.url,
-          data: config.data,
-        });
+        logger.debug('AI Service Request:', { method: config.method?.toUpperCase(), url: config.url });
         return config;
       },
       (error) => {
@@ -39,14 +162,9 @@ export class AIServiceClient {
       }
     );
 
-    // Response interceptor
     this.client.interceptors.response.use(
       (response) => {
-        logger.debug('AI Service Response:', {
-          status: response.status,
-          url: response.config.url,
-          data: response.data,
-        });
+        logger.debug('AI Service Response:', { status: response.status, url: response.config.url });
         return response;
       },
       (error) => {
@@ -59,231 +177,146 @@ export class AIServiceClient {
         return Promise.reject(error);
       }
     );
-    
-    // Start health check monitoring
-    this.startHealthCheckMonitoring();
+    // Health monitoring starts lazily on first use (see ensureMonitoring) so that
+    // importing this module (e.g. in tests) does not leave a timer running.
   }
 
-  private async startHealthCheckMonitoring() {
-    setInterval(async () => {
-      try {
-        await this.performHealthCheck();
-      } catch (error) {
-        // Health check errors are already logged
-      }
+  private get isHealthy(): boolean {
+    if (this.healthCheckFailures >= this.maxFailures) return false;
+    if (this.operationFailures >= this.maxFailures) {
+      return Date.now() - this.lastOperationFailureAt >= this.circuitCooldownMs;
+    }
+    return true;
+  }
+
+  private ensureMonitoring() {
+    if (this.healthTimer || process.env.NODE_ENV === 'test') return;
+    this.healthTimer = setInterval(() => {
+      this.performHealthCheck().catch(() => undefined);
     }, this.healthCheckInterval);
+    this.healthTimer.unref?.();
+  }
+
+  stopHealthCheckMonitoring() {
+    if (this.healthTimer) {
+      clearInterval(this.healthTimer);
+      this.healthTimer = null;
+    }
   }
 
   private async performHealthCheck(): Promise<boolean> {
     try {
-      const response = await this.client.get('/health', { timeout: 5000 });
-      this.isHealthy = true;
-      this.consecutiveFailures = 0;
+      await this.client.get('/health', { timeout: AI_TIMEOUTS.health });
+      this.healthCheckFailures = 0;
       this.lastHealthCheck = new Date();
-      logger.debug('AI Service health check passed');
       return true;
     } catch (error) {
-      this.consecutiveFailures++;
-      if (this.consecutiveFailures >= this.maxFailures) {
-        this.isHealthy = false;
-      }
+      this.healthCheckFailures++;
       this.lastHealthCheck = new Date();
       logger.warn('AI Service health check failed', {
-        consecutiveFailures: this.consecutiveFailures,
+        healthCheckFailures: this.healthCheckFailures,
         isHealthy: this.isHealthy,
       });
       return false;
     }
   }
 
-  private async executeWithFallback<T>(
+  private async execute<T>(
     operation: () => Promise<T>,
-    fallbackData?: T,
-    operationName: string = 'operation'
+    operationName: string,
+    fallback?: () => T
   ): Promise<T> {
-    // Check if service is healthy
+    this.ensureMonitoring();
+
     if (!this.isHealthy) {
       logger.warn(`AI Service is unhealthy, ${operationName} skipped`);
-      if (fallbackData !== undefined) {
-        return fallbackData;
-      }
-      throw new Error(`AI service is currently unavailable for ${operationName}`);
+      if (fallback) return fallback();
+      throw new AIServiceUnavailableError(operationName);
     }
 
     try {
       const result = await operation();
-      this.consecutiveFailures = 0; // Reset on success
+      this.operationFailures = 0;
       return result;
     } catch (error: any) {
-      this.consecutiveFailures++;
-      logger.error(`AI Service ${operationName} failed:`, error);
-
-      if (this.consecutiveFailures >= this.maxFailures) {
-        this.isHealthy = false;
-        logger.error('AI Service marked as unhealthy due to consecutive failures');
+      this.operationFailures++;
+      this.lastOperationFailureAt = Date.now();
+      logger.error(`AI Service ${operationName} failed:`, { message: error?.message });
+      if (this.operationFailures >= this.maxFailures) {
+        logger.error('AI Service circuit opened due to consecutive operation failures');
       }
-
-      if (fallbackData !== undefined) {
+      if (fallback) {
         logger.info(`Using fallback data for ${operationName}`);
-        return fallbackData;
+        return fallback();
       }
-
-      throw new Error(`AI service unavailable for ${operationName}`);
+      throw new AIServiceUnavailableError(operationName, error);
     }
   }
 
-  async generateShiftPlan(data: any) {
-    const fallbackData = {
-      schedule: [],
-      metrics: {
-        efficiency_score: 0.5,
-        coverage: 0.8,
-        balance_score: 0.7,
-      },
-      violations: [],
-      recommendations: ['Manual scheduling recommended due to AI service unavailability'],
-    };
-
-    return this.executeWithFallback(
+  /**
+   * Shift generation has NO fallback: callers must surface AI_SERVICE_UNAVAILABLE (503).
+   * Throws AIServiceUnavailableError on failure/timeout.
+   */
+  async generateShiftPlan(data: any): Promise<ShiftGenerateResponse> {
+    return this.execute(
       async () => {
-        const response = await this.client.post('/ai/shifts/generate', data);
-        return response.data;
+        const response = await this.client.post('/ai/shifts/generate', data, {
+          timeout: AI_TIMEOUTS.generateShifts,
+        });
+        return response.data as ShiftGenerateResponse;
       },
-      fallbackData,
       'shift generation'
     );
   }
 
-  async analyzeShiftSchedule(data: any) {
-    const fallbackData = {
-      analysis: {
-        efficiency_score: 0.5,
-        coverage_percentage: 80,
-        workload_distribution: 'balanced',
-      },
-      recommendations: ['Manual review recommended due to AI service unavailability'],
-      issues: [],
+  async predictFuelConsumption(data: any): Promise<FuelPredictionResponse> {
+    const fallback = (): FuelPredictionResponse => {
+      const hist: any[] = Array.isArray(data?.historical_data) ? data.historical_data : [];
+      const avgDaily = hist.length
+        ? hist.reduce((acc, d) => acc + (Number(d?.fuel_consumed) || 0), 0) / hist.length
+        : 0;
+      const start = new Date(data?.prediction_period?.start_date);
+      const end = new Date(data?.prediction_period?.end_date);
+      const periodDays = Math.max(
+        1,
+        Number.isFinite(end.getTime() - start.getTime())
+          ? Math.ceil((end.getTime() - start.getTime()) / 86_400_000)
+          : 1
+      );
+      const predicted = avgDaily * periodDays;
+      return {
+        vehicle_id: String(data?.vehicle?.id ?? ''),
+        prediction_period: {
+          start_date: String(data?.prediction_period?.start_date ?? ''),
+          end_date: String(data?.prediction_period?.end_date ?? ''),
+        },
+        predicted_consumption: predicted,
+        consumption_breakdown: { daily_average: avgDaily },
+        confidence_interval: { lower: predicted * 0.8, upper: predicted * 1.2 },
+        efficiency_metrics: {},
+        recommendations: ['AI servisi kullanılamadığı için geçmiş ortalama kullanıldı'],
+        cost_estimation: null,
+      };
     };
 
-    return this.executeWithFallback(
-      async () => {
-        const response = await this.client.post('/ai/shifts/analyze', data);
-        return response.data;
-      },
-      fallbackData,
-      'shift schedule analysis'
-    );
-  }
-
-  async predictFuelConsumption(data: any) {
-    // Calculate basic fallback based on historical average
-    const averageConsumption = data.historical_data?.reduce((acc: number, day: any) => 
-      acc + (day.fuel_consumed || 0), 0
-    ) / (data.historical_data?.length || 1) || 50;
-
-    const periodDays = Math.ceil(
-      (new Date(data.prediction_period.end_date).getTime() - 
-       new Date(data.prediction_period.start_date).getTime()) / (1000 * 60 * 60 * 24)
-    );
-
-    const fallbackData = {
-      predicted_consumption: averageConsumption * periodDays,
-      confidence: 0.3,
-      factors: ['Historical average used due to AI service unavailability'],
-      breakdown: {
-        base_consumption: averageConsumption * periodDays,
-        weather_adjustment: 0,
-        route_adjustment: 0,
-        seasonal_adjustment: 0,
-      },
-    };
-
-    return this.executeWithFallback(
+    return this.execute(
       async () => {
         const response = await this.client.post('/ai/fuel/predict', data);
-        return response.data;
+        return response.data as FuelPredictionResponse;
       },
-      fallbackData,
-      'fuel consumption prediction'
+      'fuel consumption prediction',
+      fallback
     );
   }
 
-  async analyzeFuelEfficiency(data: any) {
-    const fallbackData = {
-      efficiency_rating: 'average',
-      efficiency_score: 0.5,
-      benchmarks: {
-        industry_average: 0.5,
-        best_practice: 0.8,
-        current_performance: 0.5,
-      },
-      recommendations: ['Manual efficiency analysis recommended due to AI service unavailability'],
-    };
-
-    return this.executeWithFallback(
-      async () => {
-        const response = await this.client.post('/ai/fuel/analyze', data);
-        return response.data;
-      },
-      fallbackData,
-      'fuel efficiency analysis'
-    );
-  }
-
-  async estimateEmissions(data: any) {
-    // Basic emission estimation using fuel consumption
-    const fuelConsumed = data.fuel_consumption || 100;
-    const emissionFactor = 2.31; // kg CO2 per liter of diesel (standard factor)
-    
-    const fallbackData = {
-      estimated_emissions: fuelConsumed * emissionFactor,
-      emission_factors: {
-        co2: emissionFactor,
-        nox: 0.015,
-        pm: 0.001,
-      },
-      breakdown: {
-        co2: fuelConsumed * emissionFactor,
-        nox: fuelConsumed * 0.015,
-        particulate_matter: fuelConsumed * 0.001,
-      },
-      note: 'Standard emission factors used due to AI service unavailability',
-    };
-
-    return this.executeWithFallback(
+  async estimateEmissions(data: any): Promise<EmissionEstimateResponse> {
+    return this.execute(
       async () => {
         const response = await this.client.post('/ai/emissions/estimate', data);
-        return response.data;
+        return response.data as EmissionEstimateResponse;
       },
-      fallbackData,
-      'emissions estimation'
-    );
-  }
-
-  async calculateCarbonFootprint(data: any) {
-    // Basic carbon footprint calculation
-    const distance = data.distance_km || 100;
-    const emissionPerKm = 0.8; // kg CO2 per km for typical municipal vehicle
-    
-    const fallbackData = {
-      carbon_footprint: distance * emissionPerKm,
-      unit: 'kg CO2',
-      breakdown: {
-        direct_emissions: distance * emissionPerKm,
-        indirect_emissions: 0,
-        offset_available: 0,
-      },
-      recommendations: ['Use alternative transport methods to reduce footprint'],
-      note: 'Basic calculation used due to AI service unavailability',
-    };
-
-    return this.executeWithFallback(
-      async () => {
-        const response = await this.client.post('/ai/emissions/carbon-footprint', data);
-        return response.data;
-      },
-      fallbackData,
-      'carbon footprint calculation'
+      'emissions estimation',
+      () => computeFallbackEmissions(data)
     );
   }
 
@@ -295,15 +328,16 @@ export class AIServiceClient {
     return {
       isHealthy: this.isHealthy,
       lastHealthCheck: this.lastHealthCheck,
-      consecutiveFailures: this.consecutiveFailures,
+      consecutiveFailures: this.operationFailures,
+      healthCheckFailures: this.healthCheckFailures,
       baseUrl: this.baseUrl,
     };
   }
 
-  // Force a health check reset (useful for testing or manual recovery)
   resetHealthStatus() {
-    this.isHealthy = true;
-    this.consecutiveFailures = 0;
+    this.operationFailures = 0;
+    this.healthCheckFailures = 0;
+    this.lastOperationFailureAt = 0;
     this.lastHealthCheck = new Date();
     logger.info('AI Service health status reset');
   }

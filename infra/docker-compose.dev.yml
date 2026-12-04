@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # Database
   postgres:
@@ -18,7 +16,7 @@ services:
     networks:
       - oltu-network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -44,22 +42,28 @@ services:
   mosquitto:
     image: eclipse-mosquitto:2.0
     container_name: oltu-mqtt
+    # Password file + ACL are generated at start from the env below
+    entrypoint: ["sh", "/mosquitto/extra/entrypoint.sh"]
+    command: ["/usr/sbin/mosquitto", "-c", "/mosquitto/config/mosquitto.conf"]
+    environment:
+      MQTT_BACKEND_USERNAME: ${MQTT_BACKEND_USERNAME:-backend-service}
+      MQTT_BACKEND_PASSWORD: ${MQTT_BACKEND_PASSWORD:-oltu-mqtt-dev-password}
+      MQTT_VEHICLE_USERS: ${MQTT_VEHICLE_USERS:-}
     ports:
       - "1883:1883"
       - "9001:9001"
     volumes:
-      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf
-      - ./mosquitto/password.txt:/mosquitto/config/password.txt
-      - ./mosquitto/acl.txt:/mosquitto/config/acl.txt
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto:/mosquitto/extra:ro
       - mosquitto_data:/mosquitto/data
       - mosquitto_logs:/mosquitto/log
     networks:
       - oltu-network
     healthcheck:
-      test: ["CMD-SHELL", "mosquitto_pub -h localhost -t test -m 'health-check'"]
-      interval: 30s
+      test: ["CMD-SHELL", "mosquitto_pub -h localhost -u \"$$MQTT_BACKEND_USERNAME\" -P \"$$MQTT_BACKEND_PASSWORD\" -t healthcheck -m ok"]
+      interval: 15s
       timeout: 10s
-      retries: 3
+      retries: 5
 
   # MinIO S3 Compatible Storage
   minio:
@@ -67,8 +71,8 @@ services:
     container_name: oltu-minio
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-CHANGE_ME_IN_PRODUCTION}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-CHANGE_ME_IN_PRODUCTION}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
     ports:
       - "9000:9000"
       - "9090:9001"
@@ -77,10 +81,44 @@ services:
     networks:
       - oltu-network
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 30s
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
       timeout: 10s
-      retries: 3
+      retries: 5
+
+  # Creates the storage bucket once MinIO is up
+  minio-init:
+    image: minio/mc:latest
+    container_name: oltu-minio-init
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      S3_BUCKET: ${S3_BUCKET:-oltu-platform}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" && mc mb --ignore-existing "local/$$S3_BUCKET"
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks:
+      - oltu-network
+    restart: "no"
+
+  # Applies Prisma migrations before the API starts
+  migrate:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile.dev
+    container_name: oltu-migrate
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-oltu_platform}
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - oltu-network
+    restart: "no"
 
   # Backend API
   backend:
@@ -91,14 +129,21 @@ services:
     environment:
       NODE_ENV: development
       PORT: 3001
-      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/oltu_platform
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-oltu_platform}
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: your-super-secret-jwt-key-change-in-production
+      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-in-production}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-dev-only-jwt-refresh-secret-change-in-production}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      AI_SERVICE_URL: http://ai-service:8000
+      AI_SERVICE_API_KEY: ${AI_SERVICE_API_KEY:-}
       MQTT_URL: mqtt://mosquitto:1883
+      MQTT_USERNAME: ${MQTT_BACKEND_USERNAME:-backend-service}
+      MQTT_PASSWORD: ${MQTT_BACKEND_PASSWORD:-oltu-mqtt-dev-password}
       S3_ENDPOINT: http://minio:9000
-      S3_ACCESS_KEY: minioadmin
-      S3_SECRET_KEY: minioadmin123
-      S3_BUCKET: oltu-platform
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      S3_BUCKET: ${S3_BUCKET:-oltu-platform}
     ports:
       - "3001:3001"
     volumes:
@@ -111,8 +156,10 @@ services:
         condition: service_healthy
       mosquitto:
         condition: service_healthy
-      minio:
-        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
     networks:
       - oltu-network
     command: npm run dev
@@ -146,6 +193,9 @@ services:
     container_name: oltu-ai-service
     environment:
       PYTHONPATH: /app
+      # Dev: auth bypass when AI_SERVICE_API_KEY is empty; if set, it must match the backend's
+      ENVIRONMENT: development
+      AI_SERVICE_API_KEY: ${AI_SERVICE_API_KEY:-}
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/oltu_platform
       REDIS_URL: redis://redis:6379
     ports:

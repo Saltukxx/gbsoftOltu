@@ -1,6 +1,7 @@
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { logger } from './logger';
+import { resolveAudioFileType, safeAudioBaseName } from '@/utils/audioMime';
 
 // S3/MinIO Configuration
 const S3_ENDPOINT = process.env.S3_ENDPOINT;
@@ -8,6 +9,9 @@ const S3_ACCESS_KEY = process.env.S3_ACCESS_KEY;
 const S3_SECRET_KEY = process.env.S3_SECRET_KEY;
 const S3_BUCKET = process.env.S3_BUCKET || 'oltu-platform';
 const S3_REGION = process.env.S3_REGION || 'us-east-1';
+// Optional browser-reachable endpoint used only for presigned URLs
+// (e.g. http://localhost:9000 when S3_ENDPOINT is http://minio:9000 inside docker)
+const S3_PUBLIC_ENDPOINT = process.env.S3_PUBLIC_ENDPOINT;
 
 // Check if S3 is configured
 const isS3Configured = () => {
@@ -16,17 +20,21 @@ const isS3Configured = () => {
 
 // Initialize S3 client
 let s3Client: S3Client | null = null;
+let s3PresignClient: S3Client | null = null;
+
+const createClient = (endpoint: string) => new S3Client({
+  endpoint,
+  region: S3_REGION,
+  credentials: {
+    accessKeyId: S3_ACCESS_KEY!,
+    secretAccessKey: S3_SECRET_KEY!,
+  },
+  forcePathStyle: true, // Required for MinIO
+});
 
 if (isS3Configured()) {
-  s3Client = new S3Client({
-    endpoint: S3_ENDPOINT,
-    region: S3_REGION,
-    credentials: {
-      accessKeyId: S3_ACCESS_KEY!,
-      secretAccessKey: S3_SECRET_KEY!,
-    },
-    forcePathStyle: true, // Required for MinIO
-  });
+  s3Client = createClient(S3_ENDPOINT!);
+  s3PresignClient = S3_PUBLIC_ENDPOINT ? createClient(S3_PUBLIC_ENDPOINT) : s3Client;
   logger.info('S3/MinIO storage client initialized', {
     endpoint: S3_ENDPOINT,
     bucket: S3_BUCKET,
@@ -50,8 +58,8 @@ export async function saveAudioFileToS3(
   try {
     // Generate unique filename
     const timestamp = Date.now();
-    const ext = mimetype.split('/')[1] || 'webm';
-    const safeFilename = `${timestamp}_${filename.replace(/[^a-zA-Z0-9]/g, '_')}.${ext}`;
+    const { mimeType, ext } = resolveAudioFileType(filename, mimetype);
+    const safeFilename = `${timestamp}_${safeAudioBaseName(filename)}.${ext}`;
     
     // S3 key (path in bucket)
     const key = `audio/${safeFilename}`;
@@ -61,7 +69,7 @@ export async function saveAudioFileToS3(
       Bucket: S3_BUCKET,
       Key: key,
       Body: buffer,
-      ContentType: mimetype,
+      ContentType: mimeType,
       ContentLength: buffer.length,
     });
     
@@ -70,7 +78,7 @@ export async function saveAudioFileToS3(
     logger.info('Audio file saved to S3', {
       filename: safeFilename,
       size: buffer.length,
-      mimetype,
+      mimetype: mimeType,
       key,
     });
     
@@ -110,14 +118,14 @@ export async function getAudioFileUrl(key: string, expiresIn: number = 3600): Pr
       Key: key,
     });
     
-    const url = await getSignedUrl(s3Client, getCommand, { expiresIn });
+    const url = await getSignedUrl(s3PresignClient || s3Client, getCommand, { expiresIn });
     
     return {
       exists: true,
       url,
     };
   } catch (error: any) {
-    if (error.name === 'NotFound') {
+    if (error.name === 'NotFound' || error.$metadata?.httpStatusCode === 404) {
       return {
         exists: false,
         url: '',

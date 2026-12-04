@@ -3,7 +3,9 @@
  * Main entry point for route optimization functionality
  */
 
-import { TSPSolver } from './tspSolver';
+import { TSPSolver, DEFAULT_TIME_LIMIT_MS, MAX_TIME_LIMIT_MS } from './tspSolver';
+import { normalizeConstraints } from './constraints';
+import { logger } from '@/services/logger';
 import {
   validateCoordinates,
   roundCoordinates,
@@ -40,17 +42,18 @@ export class RouteOptimizationService {
       throw new Error('No valid nodes provided for optimization');
     }
 
-    // Default options
+    // Default options (constraints from JSON are normalized to Map/Set; time is capped)
     const options: TSPOptions = {
       algorithm: 'hybrid',
       maxIterations: 1000,
       populationSize: 50,
       mutationRate: 0.1,
       eliteRatio: 0.2,
-      timeLimitMs: 15000, // 15 seconds for backend
       priorityWeight: 0.3,
       fuelOptimization: true,
       ...request.options,
+      timeLimitMs: Math.min(request.options?.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS, MAX_TIME_LIMIT_MS),
+      constraints: normalizeConstraints(request.options?.constraints),
     };
 
     // Create solver and run optimization
@@ -88,7 +91,7 @@ export class RouteOptimizationService {
       ),
     };
 
-    console.log(`Optimization completed in ${optimizationTimeMs}ms:`, {
+    logger.info(`Optimization completed in ${optimizationTimeMs}ms`, {
       algorithm: result.algorithm,
       nodes: validatedNodes.length,
       distanceSavings: `${result.distanceSavingsPercent?.toFixed(1)}%`,
@@ -116,7 +119,7 @@ export class RouteOptimizationService {
     for (const node of nodes) {
       // Validate coordinates
       if (!validateCoordinates(node.position)) {
-        console.warn(`Skipping node ${node.id} with invalid coordinates:`, node.position);
+        logger.warn(`Skipping node ${node.id} with invalid coordinates`, { position: node.position });
         continue;
       }
 
@@ -133,19 +136,23 @@ export class RouteOptimizationService {
       });
     }
 
-    // Remove duplicate nodes (very close together)
+    // Remove duplicate nodes (same id or within 1m of another node)
     const uniqueNodes = removeDuplicateNodes(validNodes);
 
-    // Add start position as first node if not already included
-    const hasStartNode = uniqueNodes.some(
+    // The start node must be first (solvers pin index 0). Reuse a node located at the
+    // start position if there is one, otherwise add a synthetic 'start' node.
+    const startIdx = uniqueNodes.findIndex(
       (node) =>
         Math.abs(node.position[0] - startPosition[0]) < 0.0001 &&
         Math.abs(node.position[1] - startPosition[1]) < 0.0001
     );
 
-    if (!hasStartNode) {
+    if (startIdx > 0) {
+      const [startNode] = uniqueNodes.splice(startIdx, 1);
+      uniqueNodes.unshift(startNode);
+    } else if (startIdx === -1) {
       uniqueNodes.unshift({
-        id: 'start',
+        id: uniqueNodes.some(n => n.id === 'start') ? `start-${Date.now()}` : 'start',
         position: roundCoordinates(startPosition, 6),
         priority: 0,
         metadata: { isStart: true },
@@ -161,7 +168,7 @@ export class RouteOptimizationService {
   private async calculateNaiveRoute(
     nodes: TSPNode[],
     vehicle?: VehicleProfile,
-    constraints?: any
+    constraints?: TSPOptions['constraints']
   ) {
     const solver = new TSPSolver(nodes, vehicle, constraints);
     // Nearest neighbor is our "naive" baseline
@@ -260,7 +267,7 @@ export class RouteOptimizationService {
       },
     });
 
-    console.log(`Saved optimization ${optimizedRoute.id} for vehicle ${vehicleId}`);
+    logger.info(`Saved optimization ${optimizedRoute.id} for vehicle ${vehicleId}`);
 
     return optimizedRoute.id;
   }

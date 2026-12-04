@@ -4,7 +4,60 @@
  */
 
 import type { TSPNode, RouteConstraints, VehicleProfile } from './types';
-import { calculateDistance } from './utils';
+import { nodeDistance } from './utils';
+
+/** Accept a Map, a plain object ({id: value}) or an array of [id, value] pairs. */
+function toMap<V>(value: unknown): Map<string, V> | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value instanceof Map) return value as Map<string, V>;
+  if (Array.isArray(value)) {
+    return new Map(
+      value
+        .filter((entry): entry is [unknown, V] => Array.isArray(entry) && entry.length === 2)
+        .map(([k, v]) => [String(k), v])
+    );
+  }
+  if (typeof value === 'object') {
+    return new Map(Object.entries(value as Record<string, V>));
+  }
+  return undefined;
+}
+
+/** Accept a Set or an array of ids. */
+function toSet(value: unknown): Set<string> | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value instanceof Set) return value as Set<string>;
+  if (Array.isArray(value)) return new Set(value.map(String));
+  return undefined;
+}
+
+/**
+ * Normalize constraints coming from JSON (arrays / plain objects) into the
+ * Map / Set shapes RouteConstraints uses.
+ */
+export function normalizeConstraints(raw: unknown): RouteConstraints | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const c = raw as Record<string, any>;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  return {
+    timeWindows: toMap<{ earliest: number; latest: number }>(c.timeWindows),
+    maxRouteDuration: num(c.maxRouteDuration),
+    maxRouteDistance: num(c.maxRouteDistance),
+    vehicleCapacity: num(c.vehicleCapacity),
+    nodeCapacities: toMap<number>(c.nodeCapacities),
+    mandatoryNodes: toSet(c.mandatoryNodes),
+    forbiddenEdges: Array.isArray(c.forbiddenEdges)
+      ? c.forbiddenEdges
+          .filter((e: unknown) => Array.isArray(e) && e.length === 2)
+          .map((e: unknown[]) => [String(e[0]), String(e[1])] as [string, string])
+      : undefined,
+    serviceTime: num(c.serviceTime),
+    nodeServiceTimes: toMap<number>(c.nodeServiceTimes),
+    maxStops: num(c.maxStops),
+    breakAfterHours: num(c.breakAfterHours),
+    breakDuration: num(c.breakDuration),
+  };
+}
 
 /**
  * Constraint validator class
@@ -13,15 +66,18 @@ export class ConstraintValidator {
   private constraints: RouteConstraints;
   private distanceMatrix: number[][];
   private vehicle?: VehicleProfile;
+  private indexById?: Map<string, number>;
 
   constructor(
     constraints: RouteConstraints,
     distanceMatrix: number[][],
-    vehicle?: VehicleProfile
+    vehicle?: VehicleProfile,
+    indexById?: Map<string, number>
   ) {
     this.constraints = constraints;
     this.distanceMatrix = distanceMatrix;
     this.vehicle = vehicle;
+    this.indexById = indexById;
   }
 
   /**
@@ -156,16 +212,19 @@ export class ConstraintValidator {
   /**
    * Filter nodes based on constraints
    */
-  filterValidNodes(nodes: TSPNode[]): TSPNode[] {
-    // If max stops constraint exists, prioritize mandatory nodes
+  filterValidNodes(nodes: TSPNode[], pinnedIds: Set<string> = new Set()): TSPNode[] {
+    // If max stops constraint exists, keep pinned (e.g. start) and mandatory nodes first
     if (this.constraints.maxStops && nodes.length > this.constraints.maxStops) {
-      const mandatory = nodes.filter(n => this.constraints.mandatoryNodes?.has(n.id));
+      const isKept = (n: TSPNode) => pinnedIds.has(n.id) || !!this.constraints.mandatoryNodes?.has(n.id);
+      const kept = nodes.filter(isKept);
       const optional = nodes
-        .filter(n => !this.constraints.mandatoryNodes?.has(n.id))
-        .sort((a, b) => (b.priority || 0) - (a.priority || 0)); // Sort by priority
+        .filter(n => !isKept(n))
+        .sort((a, b) => (b.priority || 0) - (a.priority || 0));
 
-      const maxOptional = this.constraints.maxStops - mandatory.length;
-      return [...mandatory, ...optional.slice(0, maxOptional)];
+      const maxOptional = Math.max(0, this.constraints.maxStops - kept.length);
+      const selected = new Set([...kept, ...optional.slice(0, maxOptional)].map(n => n.id));
+      // Preserve original order (start node stays first)
+      return nodes.filter(n => selected.has(n.id));
     }
 
     return nodes;
@@ -218,21 +277,7 @@ export class ConstraintValidator {
    * Get distance between two nodes
    */
   private getDistance(node1: TSPNode, node2: TSPNode): number {
-    // Try to use distance matrix first
-    const index1 = parseInt(node1.id);
-    const index2 = parseInt(node2.id);
-
-    if (
-      !isNaN(index1) &&
-      !isNaN(index2) &&
-      this.distanceMatrix.length > index1 &&
-      this.distanceMatrix[index1].length > index2
-    ) {
-      return this.distanceMatrix[index1][index2];
-    }
-
-    // Fallback to direct calculation
-    return calculateDistance(node1.position, node2.position);
+    return nodeDistance(node1, node2, this.distanceMatrix, this.indexById);
   }
 
   /**
@@ -277,35 +322,29 @@ export class ConstraintValidator {
 }
 
 /**
- * Apply constraints to a route sequence
- * Returns modified sequence that satisfies constraints
+ * Apply node-filtering constraints (maxStops, mandatory nodes).
+ * Returns the subset of nodes to route, in original order; pinned ids are always kept.
+ * Callers must rebuild their distance matrix / index map for the returned nodes.
  */
 export function applyConstraints(
-  sequence: TSPNode[],
+  nodes: TSPNode[],
   constraints: RouteConstraints,
-  distanceMatrix: number[][],
-  vehicle?: VehicleProfile
+  vehicle?: VehicleProfile,
+  pinnedIds: Set<string> = new Set()
 ): TSPNode[] {
-  const validator = new ConstraintValidator(constraints, distanceMatrix, vehicle);
-
-  // Filter nodes if maxStops constraint
-  let filteredSequence = validator.filterValidNodes(sequence);
+  const validator = new ConstraintValidator(constraints, [], vehicle);
+  const filtered = validator.filterValidNodes(nodes, pinnedIds);
 
   // Ensure mandatory nodes are included
   if (constraints.mandatoryNodes && constraints.mandatoryNodes.size > 0) {
-    const mandatoryIds = new Set(constraints.mandatoryNodes);
-    const visitedIds = new Set(filteredSequence.map(n => n.id));
-
-    // Add any missing mandatory nodes
-    for (const mandatoryId of mandatoryIds) {
-      if (!visitedIds.has(mandatoryId)) {
-        const mandatoryNode = sequence.find(n => n.id === mandatoryId);
-        if (mandatoryNode) {
-          filteredSequence.push(mandatoryNode);
-        }
+    const ids = new Set(filtered.map(n => n.id));
+    for (const mandatoryId of constraints.mandatoryNodes) {
+      if (!ids.has(mandatoryId)) {
+        const node = nodes.find(n => n.id === mandatoryId);
+        if (node) filtered.push(node);
       }
     }
   }
 
-  return filteredSequence;
+  return filtered;
 }

@@ -1,12 +1,12 @@
 from pydantic import BaseModel, Field
-from typing import List, Dict, Any, Optional
-from datetime import datetime
+from typing import List, Dict, Any, Optional, Union
 
 class EmissionFactor(BaseModel):
     fuel_type: str
     co2_factor: float  # kg CO2 per liter
     nox_factor: Optional[float] = None  # kg NOx per liter
     pm_factor: Optional[float] = None   # kg PM per liter
+    lifecycle_factor: Optional[float] = None  # kg CO2eq per liter incl. upstream
 
 class VehicleEmissionData(BaseModel):
     vehicle_id: str
@@ -33,11 +33,13 @@ class EmissionEstimateResponse(BaseModel):
     total_emissions: Dict[str, float] = Field(
         description="Total emissions by type (CO2, NOx, PM) in kg"
     )
-    emissions_by_vehicle: Dict[str, Dict[str, float]]
+    # Per-vehicle values are numbers (CO2, NOx, PM, fuel_consumed) plus the
+    # strings vehicle_type and fuel_type.
+    emissions_by_vehicle: Dict[str, Dict[str, Union[float, str]]]
     emissions_by_fuel_type: Dict[str, Dict[str, float]]
     daily_breakdown: List[Dict[str, Any]]
     benchmarks: Dict[str, float] = Field(
-        description="Comparison with industry averages"
+        description="Fleet intensity figures computed from the input (per vehicle, per day, per km)"
     )
     reduction_potential: Dict[str, float]
 

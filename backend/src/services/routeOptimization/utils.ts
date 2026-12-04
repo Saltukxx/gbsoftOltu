@@ -78,12 +78,39 @@ export function calculateTravelTime(
 }
 
 /**
+ * Map node id -> index into the distance matrix built from the same node array.
+ */
+export function buildIndexMap(nodes: TSPNode[]): Map<string, number> {
+  const map = new Map<string, number>();
+  nodes.forEach((node, i) => map.set(node.id, i));
+  return map;
+}
+
+/**
+ * Distance between two nodes using the matrix when both ids are indexed, else Haversine.
+ */
+export function nodeDistance(
+  a: TSPNode,
+  b: TSPNode,
+  distanceMatrix: number[][],
+  indexById?: Map<string, number>
+): number {
+  const i = indexById?.get(a.id);
+  const j = indexById?.get(b.id);
+  if (i !== undefined && j !== undefined && distanceMatrix[i] && distanceMatrix[i][j] !== undefined) {
+    return distanceMatrix[i][j];
+  }
+  return calculateDistance(a.position, b.position);
+}
+
+/**
  * Calculate total route metrics
  */
 export function calculateRouteMetrics(
   sequence: TSPNode[],
   distanceMatrix: number[][],
-  vehicle?: VehicleProfile
+  vehicle?: VehicleProfile,
+  indexById?: Map<string, number>
 ): {
   totalDistance: number;
   totalTime: number;
@@ -92,15 +119,7 @@ export function calculateRouteMetrics(
   let totalDistance = 0;
 
   for (let i = 0; i < sequence.length - 1; i++) {
-    const currentIndex = sequence[i].id === 'start' ? 0 : parseInt(sequence[i].id);
-    const nextIndex = sequence[i + 1].id === 'start' ? 0 : parseInt(sequence[i + 1].id);
-
-    // Direct distance lookup if we have it, otherwise calculate
-    if (distanceMatrix.length > currentIndex && distanceMatrix[currentIndex].length > nextIndex) {
-      totalDistance += distanceMatrix[currentIndex][nextIndex];
-    } else {
-      totalDistance += calculateDistance(sequence[i].position, sequence[i + 1].position);
-    }
+    totalDistance += nodeDistance(sequence[i], sequence[i + 1], distanceMatrix, indexById);
   }
 
   const totalTime = calculateTravelTime(totalDistance, vehicle);
@@ -151,19 +170,27 @@ export function isCircularRoute(nodes: TSPNode[]): boolean {
 }
 
 /**
- * Remove duplicate consecutive nodes
+ * Remove duplicate nodes: same id, or within `minDistanceMeters` of an already kept node
+ * (not only consecutive ones). The first occurrence wins.
  */
-export function removeDuplicateNodes(nodes: TSPNode[]): TSPNode[] {
-  if (nodes.length === 0) return [];
+export function removeDuplicateNodes(nodes: TSPNode[], minDistanceMeters: number = 1): TSPNode[] {
+  const result: TSPNode[] = [];
+  const seenIds = new Set<string>();
 
-  const result: TSPNode[] = [nodes[0]];
-
-  for (let i = 1; i < nodes.length; i++) {
-    const distance = calculateDistance(nodes[i].position, result[result.length - 1].position);
-    if (distance > 1) { // Keep if more than 1 meter apart
-      result.push(nodes[i]);
-    }
+  for (const node of nodes) {
+    if (seenIds.has(node.id)) continue;
+    const tooClose = result.some(
+      kept => calculateDistance(node.position, kept.position) <= minDistanceMeters
+    );
+    if (tooClose) continue;
+    seenIds.add(node.id);
+    result.push(node);
   }
 
   return result;
+}
+
+/** Yield to the event loop so long CPU-bound solves don't block request handling. */
+export function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve));
 }

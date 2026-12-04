@@ -47,7 +47,7 @@ export const errorHandler = (
   err: AppError,
   req: Request,
   res: Response,
-  next: NextFunction
+  _next: NextFunction
 ) => {
   // Default error values
   let statusCode = err.statusCode || 500;
@@ -323,7 +323,7 @@ export const createAppError = (message: string, statusCode: number = 500): AppEr
   return error;
 };
 
-export const asyncHandler = (fn: Function) => {
+export const asyncHandler = (fn: (req: any, res: any, next: NextFunction) => unknown) => {
   return (req: Request, res: Response, next: NextFunction) => {
     Promise.resolve(fn(req, res, next)).catch(next);
   };
@@ -361,7 +361,7 @@ const sanitizeErrorMessage = (message: string, statusCode: number, isOperational
   ];
 
   // Generic error messages for different status codes
-  const genericMessages = {
+  const genericMessages: Record<number, string> = {
     400: 'Bad Request - The request could not be processed',
     401: 'Authentication required',
     403: 'Access denied - Insufficient permissions',

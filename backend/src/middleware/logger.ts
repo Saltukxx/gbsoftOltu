@@ -13,11 +13,10 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
     timestamp: new Date().toISOString(),
   });
 
-  // Override res.end to log response
-  const originalEnd = res.end;
-  res.end = function(chunk?: any, encoding?: any) {
+  // Log response when it has been sent
+  res.on('finish', () => {
     const duration = Date.now() - start;
-    
+
     logger.info('Outgoing response', {
       method: req.method,
       url: req.url,
@@ -26,10 +25,7 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
       ip: req.ip,
       timestamp: new Date().toISOString(),
     });
-
-    // Call the original end function
-    originalEnd.call(this, chunk, encoding);
-  };
+  });
 
   next();
 };

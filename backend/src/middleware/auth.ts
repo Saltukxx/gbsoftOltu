@@ -3,34 +3,11 @@ import jwt from 'jsonwebtoken';
 import { UserRole } from '@prisma/client';
 import { logger } from '@/services/logger';
 import { securityAudit, SecurityEventType, SecurityEventSeverity } from '@/services/securityAudit';
-import Redis from 'ioredis';
 import crypto from 'crypto';
 import prisma from '@/db';
+import { redis } from '@/services/redis';
 
-// Create Redis client with error handling
-const redis = new Redis(process.env.REDIS_URL || "redis://redis:6379", {
-  retryStrategy: (times) => {
-    // Retry with exponential backoff, max 3 times
-    if (times > 3) {
-      logger.warn('Redis connection failed after 3 retries - continuing without Redis');
-      return null; // Stop retrying
-    }
-    return Math.min(times * 200, 2000);
-  },
-  maxRetriesPerRequest: 3,
-  enableOfflineQueue: false, // Don't queue commands when offline
-});
-
-// Handle Redis connection errors gracefully
-redis.on('error', (error) => {
-  logger.warn('Redis connection error (non-critical - login will still work):', { 
-    error: error.message 
-  });
-});
-
-redis.on('connect', () => {
-  logger.info('Redis connected successfully');
-});
+const REFRESH_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days (matches default refresh expiry)
 
 // Token interface
 interface TokenPayload {
@@ -61,6 +38,7 @@ export interface AuthenticatedRequest extends Request {
     role: UserRole;
     firstName: string;
     lastName: string;
+    sessionId?: string;
   };
 }
 
@@ -98,7 +76,7 @@ export const authMiddleware = async (
         severity: SecurityEventSeverity.HIGH,
         details: {
           reason: 'Attempted use of revoked token',
-          tokenPrefix: token.substring(0, 10) + '...',
+          tokenPrefix: `${token.substring(0, 10)}...`,
           endpoint: req.originalUrl
         }
       }, req);
@@ -194,6 +172,7 @@ export const authMiddleware = async (
       role: user.role,
       firstName: user.firstName,
       lastName: user.lastName,
+      sessionId: decoded.sessionId,
     };
 
     // Check for token rotation (optional - rotate tokens that are close to expiry)
@@ -247,11 +226,11 @@ export const generateTokenPair = async (
   };
 
   const accessToken = jwt.sign(accessTokenPayload, process.env.JWT_SECRET!, {
-    expiresIn: process.env.JWT_ACCESS_EXPIRES_IN || '15m',
+    expiresIn: (process.env.JWT_ACCESS_EXPIRES_IN || '15m') as jwt.SignOptions['expiresIn'],
   });
 
   const refreshToken = jwt.sign(refreshTokenPayload, process.env.JWT_REFRESH_SECRET!, {
-    expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
+    expiresIn: (process.env.JWT_REFRESH_EXPIRES_IN || '7d') as jwt.SignOptions['expiresIn'],
   });
 
   // Store refresh token in Redis
@@ -266,7 +245,7 @@ export const generateTokenPair = async (
   try {
     await redis.setex(
       `refresh_token:${currentSessionId}`,
-      7 * 24 * 60 * 60, // 7 days
+      REFRESH_TTL_SECONDS,
       JSON.stringify(refreshTokenData)
     );
   } catch (error) {
@@ -295,6 +274,14 @@ export const refreshAccessToken = async (refreshToken: string, ipAddress?: strin
 
     if (decoded.type !== 'refresh') {
       throw new Error('Invalid token type for refresh');
+    }
+
+    // Reject explicitly revoked refresh tokens and revoked sessions (logout)
+    if (await isTokenRevoked(refreshToken, false)) {
+      throw new Error('Refresh token has been revoked');
+    }
+    if (await redis.get(`revoked_session:${decoded.sessionId}`)) {
+      throw new Error('Session has been revoked');
     }
 
     // Get refresh token data from Redis
@@ -356,12 +343,13 @@ export const revokeToken = async (token: string, sessionId?: string) => {
   try {
     // Add token to revoke list
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-    await redis.setex(`revoked_token:${tokenHash}`, 86400, 'revoked'); // 24 hours
+    // Keep the entry as long as a refresh token can live
+    await redis.setex(`revoked_token:${tokenHash}`, REFRESH_TTL_SECONDS, 'revoked');
 
     // If sessionId provided, revoke all tokens for that session
     if (sessionId) {
       await redis.del(`refresh_token:${sessionId}`);
-      await redis.setex(`revoked_session:${sessionId}`, 86400, 'revoked');
+      await redis.setex(`revoked_session:${sessionId}`, REFRESH_TTL_SECONDS, 'revoked');
     }
 
     logger.info('Token revoked', { sessionId, tokenHash: tokenHash.substring(0, 16) });
@@ -372,14 +360,16 @@ export const revokeToken = async (token: string, sessionId?: string) => {
 };
 
 // Check if token is revoked
-const isTokenRevoked = async (token: string): Promise<boolean> => {
+// failOpen: access tokens are additionally validated against the session store
+// (which fails closed), so a Redis error here can fail open; refresh fails closed.
+const isTokenRevoked = async (token: string, failOpen = true): Promise<boolean> => {
   try {
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     const isRevoked = await redis.get(`revoked_token:${tokenHash}`);
     return !!isRevoked;
   } catch (error) {
     logger.error('Failed to check token revocation status', { error });
-    return false; // Fail open for Redis errors
+    return !failOpen;
   }
 };
 
@@ -418,7 +408,7 @@ const updateSessionActivity = async (sessionId: string, ipAddress?: string, user
 
       await redis.setex(
         `refresh_token:${sessionId}`,
-        7 * 24 * 60 * 60, // 7 days
+        REFRESH_TTL_SECONDS,
         JSON.stringify(tokenData)
       );
     }

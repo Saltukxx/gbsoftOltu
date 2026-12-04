@@ -1,12 +1,15 @@
 FROM node:18-alpine
 
+# Prisma engines need OpenSSL on Alpine
+RUN apk add --no-cache openssl
+
 WORKDIR /app
 
-# Install dependencies
+# Install dependencies (pnpm workspace: package-lock.json is not authoritative)
 COPY package*.json ./
-RUN npm install
+RUN npm install --no-audit --no-fund
 
-# Copy source code
+# Copy source code (node_modules excluded via .dockerignore)
 COPY . .
 
 # Generate Prisma client

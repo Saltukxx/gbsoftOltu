@@ -1,3 +1,4 @@
+import { SEED_PASSWORDS } from '../src/database/seedCredentials';
 import axios from 'axios';
 import { PrismaClient } from '@prisma/client';
 
@@ -8,13 +9,13 @@ const API_URL = process.env.API_URL || 'http://localhost:3001';
 
 // Password mapping based on seed data
 const passwordMap: Record<string, string> = {
-  'president@oltubelediyesi.gov.tr': 'president123',
-  'admin@oltubelediyesi.gov.tr': 'admin123',
-  'supervisor@oltubelediyesi.gov.tr': 'supervisor123',
-  'ahmet.yilmaz@oltubelediyesi.gov.tr': 'operator123',
-  'fatma.kaya@oltubelediyesi.gov.tr': 'operator123',
-  'messenger@oltubelediyesi.gov.tr': 'messenger123',
-  // Additional users all use 'user123'
+  'president@oltubelediyesi.gov.tr': SEED_PASSWORDS.president,
+  'admin@oltubelediyesi.gov.tr': SEED_PASSWORDS.admin,
+  'supervisor@oltubelediyesi.gov.tr': SEED_PASSWORDS.supervisor,
+  'ahmet.yilmaz@oltubelediyesi.gov.tr': SEED_PASSWORDS.operator,
+  'fatma.kaya@oltubelediyesi.gov.tr': SEED_PASSWORDS.operator,
+  'messenger@oltubelediyesi.gov.tr': SEED_PASSWORDS.messenger,
+  // Additional users all use SEED_PASSWORDS.user
 };
 
 interface TestResult {
@@ -115,8 +116,8 @@ async function testAllUserLogins() {
       // Determine password
       let password = passwordMap[user.email];
       if (!password) {
-        // Check if it's one of the additional users (they all use 'user123')
-        password = 'user123';
+        // Check if it's one of the additional users (they all use SEED_PASSWORDS.user)
+        password = SEED_PASSWORDS.user;
       }
 
       console.log(`\n🔐 Testing: ${user.firstName} ${user.lastName}`);

@@ -1,92 +1,50 @@
 import { PrismaClient, UserRole, VehicleType, FuelType, ShiftSlot, WarehouseItemCategory, WarehouseItemCondition, WarehouseTransactionType } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { SEED_PASSWORDS } from './seedCredentials';
 
 const prisma = new PrismaClient();
+
+/**
+ * Idempotent development seed: safe to run repeatedly.
+ * - Users / employees / vehicles / warehouse items are upserted on unique keys.
+ * - Locations, shifts and sample warehouse transactions are only created when missing.
+ * - Existing users keep their passwords unless SEED_RESET_PASSWORDS=true.
+ * Credentials: see SEED_PASSWORDS in ./seedCredentials.ts.
+ */
+const RESET_PASSWORDS = process.env.SEED_RESET_PASSWORDS === 'true';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Monday 00:00 UTC of the ISO week containing `date` (Sunday belongs to the week that started 6 days earlier). */
+function isoWeekMondayUTC(date: Date): Date {
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const daysSinceMonday = (d.getUTCDay() + 6) % 7;
+  return new Date(d.getTime() - daysSinceMonday * DAY_MS);
+}
+
+async function upsertUser(data: { email: string; firstName: string; lastName: string; role: UserRole }, passwordHash: string) {
+  return prisma.user.upsert({
+    where: { email: data.email },
+    update: RESET_PASSWORDS ? { password: passwordHash } : {},
+    create: { ...data, password: passwordHash },
+  });
+}
 
 async function main() {
   console.log('🌱 Starting database seeding...');
 
-  // Create President User (required for role management)
-  const presidentPassword = await bcrypt.hash('president123', 10);
-  const president = await prisma.user.upsert({
-    where: { email: 'president@oltubelediyesi.gov.tr' },
-    update: {},
-    create: {
-      email: 'president@oltubelediyesi.gov.tr',
-      password: presidentPassword,
-      firstName: 'Adem',
-      lastName: 'Celebi',
-      role: UserRole.PRESIDENT,
-    },
-  });
-
-  // Create Admin User
-  const adminPassword = await bcrypt.hash('admin123', 10);
-  const admin = await prisma.user.upsert({
-    where: { email: 'admin@oltubelediyesi.gov.tr' },
-    update: {},
-    create: {
-      email: 'admin@oltubelediyesi.gov.tr',
-      password: adminPassword,
-      firstName: 'System',
-      lastName: 'Administrator',
-      role: UserRole.ADMIN,
-    },
-  });
-
-  // Create Supervisor User
-  const supervisorPassword = await bcrypt.hash('supervisor123', 10);
-  const supervisor = await prisma.user.upsert({
-    where: { email: 'supervisor@oltubelediyesi.gov.tr' },
-    update: {},
-    create: {
-      email: 'supervisor@oltubelediyesi.gov.tr',
-      password: supervisorPassword,
-      firstName: 'Mehmet',
-      lastName: 'Özkan',
-      role: UserRole.SUPERVISOR,
-    },
-  });
-
-  // Create Operator Users
-  const operatorPassword = await bcrypt.hash('operator123', 10);
-  const operator1 = await prisma.user.upsert({
-    where: { email: 'ahmet.yilmaz@oltubelediyesi.gov.tr' },
-    update: {},
-    create: {
-      email: 'ahmet.yilmaz@oltubelediyesi.gov.tr',
-      password: operatorPassword,
-      firstName: 'Ahmet',
-      lastName: 'Yılmaz',
-      role: UserRole.OPERATOR,
-    },
-  });
-
-  const operator2 = await prisma.user.upsert({
-    where: { email: 'fatma.kaya@oltubelediyesi.gov.tr' },
-    update: {},
-    create: {
-      email: 'fatma.kaya@oltubelediyesi.gov.tr',
-      password: operatorPassword,
-      firstName: 'Fatma',
-      lastName: 'Kaya',
-      role: UserRole.OPERATOR,
-    },
-  });
-
-  // Create Messenger User
-  const messengerPassword = await bcrypt.hash('messenger123', 10);
-  const messenger = await prisma.user.upsert({
-    where: { email: 'messenger@oltubelediyesi.gov.tr' },
-    update: {},
-    create: {
-      email: 'messenger@oltubelediyesi.gov.tr',
-      password: messengerPassword,
-      firstName: 'Ali',
-      lastName: 'Demir',
-      role: UserRole.MESSENGER,
-    },
-  });
+  // Core users
+  const presidentPassword = await bcrypt.hash(SEED_PASSWORDS.president, 10);
+  const president = await upsertUser({ email: 'president@oltubelediyesi.gov.tr', firstName: 'Adem', lastName: 'Celebi', role: UserRole.PRESIDENT }, presidentPassword);
+  const adminPassword = await bcrypt.hash(SEED_PASSWORDS.admin, 10);
+  const admin = await upsertUser({ email: 'admin@oltubelediyesi.gov.tr', firstName: 'System', lastName: 'Administrator', role: UserRole.ADMIN }, adminPassword);
+  const supervisorPassword = await bcrypt.hash(SEED_PASSWORDS.supervisor, 10);
+  const supervisor = await upsertUser({ email: 'supervisor@oltubelediyesi.gov.tr', firstName: 'Mehmet', lastName: 'Özkan', role: UserRole.SUPERVISOR }, supervisorPassword);
+  const operatorPassword = await bcrypt.hash(SEED_PASSWORDS.operator, 10);
+  const operator1 = await upsertUser({ email: 'ahmet.yilmaz@oltubelediyesi.gov.tr', firstName: 'Ahmet', lastName: 'Yılmaz', role: UserRole.OPERATOR }, operatorPassword);
+  const operator2 = await upsertUser({ email: 'fatma.kaya@oltubelediyesi.gov.tr', firstName: 'Fatma', lastName: 'Kaya', role: UserRole.OPERATOR }, operatorPassword);
+  const messengerPassword = await bcrypt.hash(SEED_PASSWORDS.messenger, 10);
+  const messenger = await upsertUser({ email: 'messenger@oltubelediyesi.gov.tr', firstName: 'Ali', lastName: 'Demir', role: UserRole.MESSENGER }, messengerPassword);
 
   // Create Additional Users for Testing Role Management (10-15 users)
   const additionalUsers = [
@@ -107,93 +65,65 @@ async function main() {
     { firstName: 'Can', lastName: 'Avcı', email: 'can.avci@oltubelediyesi.gov.tr', role: UserRole.MESSENGER },
   ];
 
-  const commonPassword = await bcrypt.hash('user123', 10);
+  const commonPassword = await bcrypt.hash(SEED_PASSWORDS.user, 10);
   const createdUsers = [];
 
   for (const userData of additionalUsers) {
-    const user = await prisma.user.upsert({
-      where: { email: userData.email },
-      update: {},
-      create: {
-        email: userData.email,
-        password: commonPassword,
-        firstName: userData.firstName,
-        lastName: userData.lastName,
-        role: userData.role,
-      },
-    });
-    createdUsers.push(user);
+    createdUsers.push(await upsertUser(userData, commonPassword));
   }
 
-  // Create Employee records
-  const supervisorEmployee = await prisma.employee.upsert({
-    where: { userId: supervisor.id },
-    update: {},
-    create: {
-      userId: supervisor.id,
-      employeeNumber: 'EMP001',
-      department: 'Operations',
-      position: 'Operations Supervisor',
-      skills: ['management', 'planning', 'coordination'],
-      performanceScore: 4.5,
-      maxHoursPerWeek: 40,
-      availability: {
-        monday: ['morning', 'afternoon'],
-        tuesday: ['morning', 'afternoon'],
-        wednesday: ['morning', 'afternoon'],
-        thursday: ['morning', 'afternoon'],
-        friday: ['morning', 'afternoon'],
-        saturday: ['morning'],
-        sunday: []
-      },
-    },
-  });
+  // Employee rows for every OPERATOR / SUPERVISOR user, so shift generation has people.
+  // availability {} = available for all slots; performanceScore on a 0-100 scale.
+  const employeeSpecs: Array<{ userId: string; department: string; position: string; skills: string[]; performanceScore: number }> = [
+    { userId: supervisor.id, department: 'Operations', position: 'Operations Supervisor', skills: ['management', 'planning', 'coordination'], performanceScore: 90 },
+    { userId: operator1.id, department: 'Field Operations', position: 'Vehicle Operator', skills: ['driving', 'maintenance', 'cleaning'], performanceScore: 84 },
+    { userId: operator2.id, department: 'Field Operations', position: 'Vehicle Operator', skills: ['driving', 'cleaning', 'waste_management'], performanceScore: 94 },
+  ];
+  const extraSkillSets = [
+    ['driving', 'cleaning'],
+    ['cleaning', 'waste_management'],
+    ['driving', 'maintenance'],
+  ];
+  createdUsers
+    .filter(u => u.role === UserRole.OPERATOR || u.role === UserRole.SUPERVISOR)
+    .forEach((u, i) => {
+      const isSupervisor = u.role === UserRole.SUPERVISOR;
+      employeeSpecs.push({
+        userId: u.id,
+        department: isSupervisor ? 'Operations' : 'Field Operations',
+        position: isSupervisor ? 'Field Supervisor' : 'Vehicle Operator',
+        skills: isSupervisor ? ['management', 'coordination'] : extraSkillSets[i % extraSkillSets.length],
+        performanceScore: 70 + ((i * 7) % 26), // deterministic 70-95
+      });
+    });
 
-  const operator1Employee = await prisma.employee.upsert({
-    where: { userId: operator1.id },
-    update: {},
-    create: {
-      userId: operator1.id,
-      employeeNumber: 'EMP002',
-      department: 'Field Operations',
-      position: 'Vehicle Operator',
-      skills: ['driving', 'maintenance', 'cleaning'],
-      performanceScore: 4.2,
-      maxHoursPerWeek: 40,
-      availability: {
-        monday: ['morning', 'afternoon', 'night'],
-        tuesday: ['morning', 'afternoon', 'night'],
-        wednesday: ['morning', 'afternoon'],
-        thursday: ['morning', 'afternoon', 'night'],
-        friday: ['morning', 'afternoon'],
-        saturday: ['morning'],
-        sunday: []
-      },
-    },
-  });
-
-  const operator2Employee = await prisma.employee.upsert({
-    where: { userId: operator2.id },
-    update: {},
-    create: {
-      userId: operator2.id,
-      employeeNumber: 'EMP003',
-      department: 'Field Operations',
-      position: 'Vehicle Operator',
-      skills: ['driving', 'cleaning', 'waste_management'],
-      performanceScore: 4.7,
-      maxHoursPerWeek: 40,
-      availability: {
-        monday: ['morning', 'afternoon'],
-        tuesday: ['morning', 'afternoon', 'night'],
-        wednesday: ['morning', 'afternoon', 'night'],
-        thursday: ['morning', 'afternoon'],
-        friday: ['morning', 'afternoon', 'night'],
-        saturday: [],
-        sunday: []
-      },
-    },
-  });
+  const employees = [];
+  for (const [i, spec] of employeeSpecs.entries()) {
+    let employeeNumber = `EMP${String(i + 1).padStart(3, '0')}`;
+    const numberOwner = await prisma.employee.findUnique({ where: { employeeNumber }, select: { userId: true } });
+    if (numberOwner && numberOwner.userId !== spec.userId) {
+      employeeNumber = `EMP-${spec.userId.slice(0, 8)}`; // number taken by a non-seed employee
+    }
+    employees.push(
+      await prisma.employee.upsert({
+        where: { userId: spec.userId },
+        // Normalize legacy rows (0-5 scores, restrictive availability) on re-run
+        update: { performanceScore: spec.performanceScore, skills: spec.skills, deletedAt: null, isActive: true },
+        create: {
+          userId: spec.userId,
+          employeeNumber,
+          department: spec.department,
+          position: spec.position,
+          skills: spec.skills,
+          performanceScore: spec.performanceScore,
+          maxHoursPerWeek: 40,
+          availability: {},
+        },
+      })
+    );
+  }
+  const operator1Employee = employees[1];
+  const operator2Employee = employees[2];
 
   // Create Vehicles
   const vehicle1 = await prisma.vehicle.upsert({
@@ -243,45 +173,25 @@ async function main() {
     },
   });
 
-  // Create Shift Constraints
-  await prisma.shiftConstraint.upsert({
-    where: { key: 'maxHoursPerWeek' },
-    update: {},
-    create: {
-      key: 'maxHoursPerWeek',
-      value: 40,
-      notes: 'Maximum working hours per week per employee',
-    },
+  // Shift constraints: snake_case keys read by services/shiftValidation.ts
+  await prisma.shiftConstraint.deleteMany({
+    where: { key: { in: ['maxHoursPerWeek', 'minRestHours', 'maxConsecutiveDays'] } }, // legacy keys
   });
-
-  await prisma.shiftConstraint.upsert({
-    where: { key: 'minRestHours' },
-    update: {},
-    create: {
-      key: 'minRestHours',
-      value: 12,
-      notes: 'Minimum rest hours between shifts',
-    },
-  });
-
-  await prisma.shiftConstraint.upsert({
-    where: { key: 'maxConsecutiveDays' },
-    update: {},
-    create: {
-      key: 'maxConsecutiveDays',
-      value: 6,
-      notes: 'Maximum consecutive working days',
-    },
-  });
+  const constraints = [
+    { key: 'max_hours_per_week', value: 40, notes: 'Maximum working hours per week (ISO week) per employee' },
+    { key: 'min_rest_hours', value: 12, notes: 'Minimum rest hours between shifts' },
+    { key: 'max_consecutive_days', value: 6, notes: 'Maximum consecutive working days' },
+  ];
+  for (const c of constraints) {
+    await prisma.shiftConstraint.upsert({ where: { key: c.key }, update: {}, create: c });
+  }
 
   // Create sample shifts for current week
-  const today = new Date();
-  const startOfWeek = new Date(today);
-  startOfWeek.setDate(today.getDate() - today.getDay() + 1); // Monday
+  // Days are stored at UTC midnight; week starts Monday (also when run on Sunday)
+  const startOfWeek = isoWeekMondayUTC(new Date());
 
   for (let i = 0; i < 5; i++) { // Monday to Friday
-    const shiftDate = new Date(startOfWeek);
-    shiftDate.setDate(startOfWeek.getDate() + i);
+    const shiftDate = new Date(startOfWeek.getTime() + i * DAY_MS);
 
     // Morning shift for operator1
     await prisma.shift.upsert({
@@ -297,7 +207,7 @@ async function main() {
         employeeId: operator1Employee.id,
         day: shiftDate,
         slot: ShiftSlot.MORNING,
-        efficiencyScore: 0.85 + Math.random() * 0.15,
+        efficiencyScore: 0.9,
       },
     });
 
@@ -316,7 +226,7 @@ async function main() {
           employeeId: operator2Employee.id,
           day: shiftDate,
           slot: ShiftSlot.AFTERNOON,
-          efficiencyScore: 0.80 + Math.random() * 0.20,
+          efficiencyScore: 0.85,
         },
       });
     }
@@ -352,6 +262,8 @@ async function main() {
 
   for (const [index, vehicle] of [vehicle1, vehicle2, vehicle3].entries()) {
     const baseLoc = baseLocations[index];
+    // Idempotent: only seed sample locations for vehicles that have none
+    if ((await prisma.vehicleLocation.count({ where: { vehicleId: vehicle.id } })) > 0) continue;
     
     // Create realistic movement patterns for cleaning vehicles
     // They move in a small radius around their assigned area
@@ -462,18 +374,8 @@ async function main() {
   });
 
   // Create DEPO_KULLANICISI User
-  const depoPassword = await bcrypt.hash('depo123', 10);
-  const depoUser = await prisma.user.upsert({
-    where: { email: 'depo@oltubelediyesi.gov.tr' },
-    update: {},
-    create: {
-      email: 'depo@oltubelediyesi.gov.tr',
-      password: depoPassword,
-      firstName: 'Depo',
-      lastName: 'Kullanıcısı',
-      role: UserRole.DEPO_KULLANICISI,
-    },
-  });
+  const depoPassword = await bcrypt.hash(SEED_PASSWORDS.depo, 10);
+  const depoUser = await upsertUser({ email: 'depo@oltubelediyesi.gov.tr', firstName: 'Depo', lastName: 'Kullanıcısı', role: UserRole.DEPO_KULLANICISI }, depoPassword);
 
   // Create Warehouse Items
   const warehouseItems = [
@@ -569,14 +471,18 @@ async function main() {
     },
   ];
 
+  // Items are upserted by SKU; the initial ADJUSTMENT transaction is written only on first creation
   const createdItems = [];
+  let newItems = 0;
   for (const itemData of warehouseItems) {
-    const item = await prisma.warehouseItem.create({
-      data: itemData,
-    });
+    const existing = await prisma.warehouseItem.findUnique({ where: { sku: itemData.sku } });
+    if (existing) {
+      createdItems.push(existing);
+      continue;
+    }
+    const item = await prisma.warehouseItem.create({ data: itemData });
+    newItems++;
     createdItems.push(item);
-
-    // Create initial transaction for each item
     await prisma.warehouseTransaction.create({
       data: {
         itemId: item.id,
@@ -590,72 +496,87 @@ async function main() {
     });
   }
 
-  // Create some sample transactions
-  if (createdItems.length > 0) {
-    // Checkout transaction
+  // Sample checkout + partial transfer, only once (guarded by the checkout's existence)
+  const sampleCheckoutExists = await prisma.warehouseTransaction.findFirst({
+    where: { itemId: createdItems[0].id, type: WarehouseTransactionType.CHECK_OUT, assignedUserId: operator1.id },
+  });
+  if (!sampleCheckoutExists) {
+    const tool = await prisma.warehouseItem.update({
+      where: { id: createdItems[0].id },
+      data: { quantity: { decrement: 2 } },
+    });
     await prisma.warehouseTransaction.create({
       data: {
-        itemId: createdItems[0].id,
+        itemId: tool.id,
         type: WarehouseTransactionType.CHECK_OUT,
         userId: depoUser.id,
         assignedUserId: operator1.id,
         quantity: 2,
-        previousQuantity: createdItems[0].quantity,
-        newQuantity: createdItems[0].quantity - 2,
+        previousQuantity: tool.quantity + 2,
+        newQuantity: tool.quantity,
         notes: 'Operatör Ahmet Yılmaz için çıkış yapıldı',
       },
     });
 
-    // Update item quantity after checkout
-    await prisma.warehouseItem.update({
-      where: { id: createdItems[0].id },
-      data: { quantity: createdItems[0].quantity - 2 },
+    // Partial transfer: source keeps its record, destination gets its own record (sku@location)
+    const transferLocation = 'Depo B - Raflar 10-12';
+    const source = await prisma.warehouseItem.update({
+      where: { id: createdItems[1].id },
+      data: { quantity: { decrement: 5 } },
     });
-
-    // Transfer transaction
-    if (createdItems.length > 1) {
-      await prisma.warehouseTransaction.create({
-        data: {
-          itemId: createdItems[1].id,
+    const destination = await prisma.warehouseItem.upsert({
+      where: { sku: `${source.sku}@${transferLocation}` },
+      update: { quantity: { increment: 5 } },
+      create: {
+        name: source.name,
+        description: source.description,
+        category: source.category,
+        sku: `${source.sku}@${transferLocation}`,
+        quantity: 5,
+        location: transferLocation,
+        condition: source.condition,
+      },
+    });
+    await prisma.warehouseTransaction.createMany({
+      data: [
+        {
+          itemId: source.id,
           type: WarehouseTransactionType.TRANSFER,
           userId: depoUser.id,
           quantity: 5,
-          previousQuantity: createdItems[1].quantity,
-          newQuantity: createdItems[1].quantity - 5,
-          transferToLocation: 'Depo B - Raflar 10-12',
+          previousQuantity: source.quantity + 5,
+          newQuantity: source.quantity,
+          transferToLocation: transferLocation,
           notes: 'Depo içi transfer',
         },
-      });
-
-      await prisma.warehouseItem.update({
-        where: { id: createdItems[1].id },
-        data: {
-          quantity: createdItems[1].quantity - 5,
-          location: 'Depo B - Raflar 10-12',
+        {
+          itemId: destination.id,
+          type: WarehouseTransactionType.TRANSFER,
+          userId: depoUser.id,
+          quantity: 5,
+          previousQuantity: destination.quantity - 5,
+          newQuantity: destination.quantity,
+          transferToLocation: transferLocation,
+          notes: `${source.location} konumundan transfer alındı`,
         },
-      });
-    }
+      ],
+    });
   }
 
   console.log('✅ Database seeding completed successfully!');
   console.log('📊 Summary:');
-  console.log(`👥 Users created: ${7 + additionalUsers.length} (1 president, 2 admin, 4 supervisor, 7 operators, 5 messengers, 1 depo)`);
-  console.log(`👷 Employees created: 3`);
-  console.log(`🚗 Vehicles created: 3`);
-  console.log(`📅 Shifts created: ${5 + 4} (current week)`);
-  console.log(`📍 Vehicle locations: 30 (10 per vehicle)`);
-  console.log(`⛽ Fuel reports: 2`);
-  console.log(`📦 Warehouse items created: ${createdItems.length}`);
-  console.log(`📝 Warehouse transactions created: ${createdItems.length + 2}`);
+  console.log(`👥 Users: ${7 + additionalUsers.length}`);
+  console.log(`👷 Employees: ${employees.length}`);
+  console.log(`📦 Warehouse items: ${createdItems.length} (${newItems} new)`);
   console.log('');
-  console.log('🔐 Login credentials:');
-  console.log('President: president@oltubelediyesi.gov.tr / president123');
-  console.log('Admin: admin@oltubelediyesi.gov.tr / admin123');
-  console.log('Supervisor: supervisor@oltubelediyesi.gov.tr / supervisor123');
-  console.log('Operators: [name]@oltubelediyesi.gov.tr / operator123');
-  console.log('Messenger: messenger@oltubelediyesi.gov.tr / messenger123');
-  console.log('Depo Kullanıcısı: depo@oltubelediyesi.gov.tr / depo123');
-  console.log('Additional Users: [email]@oltubelediyesi.gov.tr / user123');
+  console.log('🔐 Login credentials (new users; existing users keep their password unless SEED_RESET_PASSWORDS=true):');
+  console.log(`President: president@oltubelediyesi.gov.tr / ${SEED_PASSWORDS.president}`);
+  console.log(`Admin: admin@oltubelediyesi.gov.tr / ${SEED_PASSWORDS.admin}`);
+  console.log(`Supervisor: supervisor@oltubelediyesi.gov.tr / ${SEED_PASSWORDS.supervisor}`);
+  console.log(`Operators: ahmet.yilmaz@ / fatma.kaya@oltubelediyesi.gov.tr / ${SEED_PASSWORDS.operator}`);
+  console.log(`Messenger: messenger@oltubelediyesi.gov.tr / ${SEED_PASSWORDS.messenger}`);
+  console.log(`Depo Kullanıcısı: depo@oltubelediyesi.gov.tr / ${SEED_PASSWORDS.depo}`);
+  console.log(`Additional users: <email> / ${SEED_PASSWORDS.user}`);
 }
 
 main()

@@ -3,10 +3,8 @@ generator client {
 }
 
 datasource db {
-  provider        = "postgresql"
-  url             = env("DATABASE_URL")
-  directUrl       = env("DIRECT_URL")
-  shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
 // Enums
@@ -466,7 +464,7 @@ model Message {
   updatedAt    DateTime       @updatedAt
 
   sender      User        @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
-  receiver    User        @relation("ReceivedMessages", fields: [receiverId], references: [id], onDelete: SetNull)
+  receiver    User        @relation("ReceivedMessages", fields: [receiverId], references: [id], onDelete: Cascade)
   audioAsset  AudioAsset? @relation(fields: [audioAssetId], references: [id], onDelete: SetNull)
 
   @@index([senderId])

@@ -1,4 +1,3 @@
-version: "3.9"
 services:
   postgres:
     image: postgres:15
@@ -22,6 +21,8 @@ services:
   redis:
     image: redis:7
     command: redis-server --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
     # DO NOT expose redis to host in production for security
     # ports:
     #   - "6379:6379"
@@ -30,7 +31,7 @@ services:
     networks:
       - oltu-network
     healthcheck:
-      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -38,19 +39,27 @@ services:
   # MQTT Broker for IoT devices
   mosquitto:
     image: eclipse-mosquitto:2.0
+    # Password file + ACL are generated at start from the env below
+    # (plus optional pre-hashed entries in ./mosquitto/password.txt from setup-mqtt-auth.sh)
+    entrypoint: ["sh", "/mosquitto/extra/entrypoint.sh"]
+    command: ["/usr/sbin/mosquitto", "-c", "/mosquitto/config/mosquitto.conf"]
+    environment:
+      MQTT_BACKEND_USERNAME: ${MQTT_BACKEND_USERNAME:-backend-service}
+      MQTT_BACKEND_PASSWORD: ${MQTT_BACKEND_PASSWORD:?MQTT_BACKEND_PASSWORD must be set}
+      MQTT_VEHICLE_USERS: ${MQTT_VEHICLE_USERS:-}
     volumes:
-      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf
-      - ./mosquitto/password.txt:/mosquitto/config/password.txt
-      - ./mosquitto/acl.txt:/mosquitto/config/acl.txt
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto:/mosquitto/extra:ro
       - mosquitto_data:/mosquitto/data
       - mosquitto_logs:/mosquitto/log
     ports:
       - "1883:1883"
+      # MQTT over websockets (host 9001; MinIO console uses 9090)
       - "9001:9001"
     networks:
       - oltu-network
     healthcheck:
-      test: ["CMD-SHELL", "mosquitto_pub -h localhost -t test -m 'health-check'"]
+      test: ["CMD-SHELL", "mosquitto_pub -h localhost -u \"$$MQTT_BACKEND_USERNAME\" -P \"$$MQTT_BACKEND_PASSWORD\" -t healthcheck -m ok"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -64,23 +73,74 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
     ports:
       - "9000:9000"
-      - "9001:9001"
+      # MinIO console only on localhost (9001 is used by mosquitto websockets)
+      - "127.0.0.1:9090:9001"
     volumes:
       - minio_data:/data
     networks:
       - oltu-network
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "mc", "ready", "local"]
       interval: 30s
       timeout: 10s
       retries: 3
 
-  api:
+  # Creates the storage bucket once MinIO is up
+  minio-init:
+    image: minio/mc:latest
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
+      S3_BUCKET: ${S3_BUCKET:-oltu-platform}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" && mc mb --ignore-existing "local/$$S3_BUCKET"
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks:
+      - oltu-network
+    restart: "no"
+
+  # Applies Prisma migrations before the API starts
+  migrate:
+    image: oltu-api:latest
     build:
       context: ../backend
       dockerfile: Dockerfile.prod
     env_file:
-      - ../backend/.env
+      - path: ../backend/.env
+        required: false
+    environment: &api-connection-env
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-gbsoft_oltu}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379
+      MQTT_URL: mqtt://mosquitto:1883
+      MQTT_USERNAME: ${MQTT_BACKEND_USERNAME:-backend-service}
+      MQTT_PASSWORD: ${MQTT_BACKEND_PASSWORD:?MQTT_BACKEND_PASSWORD must be set}
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
+      S3_BUCKET: ${S3_BUCKET:-oltu-platform}
+      AI_SERVICE_URL: http://ai-service:8000
+      AI_SERVICE_API_KEY: ${AI_SERVICE_API_KEY:?AI_SERVICE_API_KEY must be set}
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - oltu-network
+    restart: "no"
+
+  api:
+    image: oltu-api:latest
+    build:
+      context: ../backend
+      dockerfile: Dockerfile.prod
+    env_file:
+      - path: ../backend/.env
+        required: false
+    # Connection settings derived from this compose file override ../backend/.env
+    environment: *api-connection-env
     depends_on:
       postgres:
         condition: service_healthy
@@ -88,20 +148,26 @@ services:
         condition: service_healthy
       mosquitto:
         condition: service_healthy
-      minio:
-        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "3001:3001"
     networks:
       - oltu-network
-    command: ["npm", "run", "start"]
+    command: ["node", "dist/server.js"]
 
   ai-service:
     build:
       context: ../ai-service
       dockerfile: Dockerfile.prod
     env_file:
-      - ../ai-service/.env
+      - path: ../ai-service/.env
+        required: false
+    environment:
+      ENVIRONMENT: production
+      AI_SERVICE_API_KEY: ${AI_SERVICE_API_KEY:?AI_SERVICE_API_KEY must be set}
     ports:
       - "8000:8000"
     depends_on:

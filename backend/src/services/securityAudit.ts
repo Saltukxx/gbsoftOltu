@@ -225,12 +225,9 @@ class SecurityAuditService {
   }
 
   private getClientIP(req: Request): string {
-    return (
-      req.headers['x-real-ip'] as string ||
-      req.headers['x-forwarded-for'] as string ||
-      req.socket.remoteAddress ||
-      'unknown'
-    );
+    // req.ip honours the app 'trust proxy' setting (TRUST_PROXY); raw
+    // X-Forwarded-For headers are client controlled and not trusted here.
+    return req.ip || req.socket?.remoteAddress || 'unknown';
   }
 
   private sanitizeHeaders(headers: Record<string, string>): Record<string, string> {

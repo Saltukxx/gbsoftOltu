@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { Response } from 'express';
 import { query, param, body, validationResult } from 'express-validator';
 import { asyncHandler, createAppError } from '@/middleware/errorHandler';
 import { requireSupervisorOrAbove, requirePresident, AuthenticatedRequest } from '@/middleware/auth';
@@ -8,13 +8,13 @@ import { UserRole } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import prisma from '@/db';
 
-const router = express.Router();
+const router: express.Router = express.Router();
 
 // Get all active employees with pagination
 router.get('/', requireSupervisorOrAbove, [
   query('limit').optional().isInt({ min: 1, max: 100 }).withMessage('Limit must be between 1 and 100'),
   query('offset').optional().isInt({ min: 0 }).withMessage('Offset must be non-negative'),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({
@@ -27,6 +27,7 @@ router.get('/', requireSupervisorOrAbove, [
   const offset = parseInt(req.query.offset as string) || 0;
 
   const where = {
+    deletedAt: null,
     user: {
       isActive: true
     }
@@ -71,7 +72,7 @@ router.get('/', requireSupervisorOrAbove, [
 // Get employee by ID
 router.get('/:id', requireSupervisorOrAbove, [
   param('id').isUUID(),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ 
@@ -113,7 +114,7 @@ router.get('/:id/shifts', requireSupervisorOrAbove, [
   param('id').isUUID(),
   query('startDate').optional().isISO8601(),
   query('endDate').optional().isISO8601(),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ 
@@ -135,7 +136,7 @@ router.get('/:id/shifts', requireSupervisorOrAbove, [
     throw createAppError('Employee not found', 404);
   }
 
-  const whereClause: any = { employeeId: id };
+  const whereClause: any = { employeeId: id, deletedAt: null };
   
   if (startDate) {
     whereClause.day = { gte: new Date(startDate as string) };
@@ -174,7 +175,9 @@ router.post('/', requirePresident, sanitizeInput, [
   body('skills').optional().isArray().withMessage('Skills must be an array'),
   body('maxHoursPerWeek').optional().isInt({ min: 1, max: 168 }).withMessage('Max hours must be between 1 and 168'),
   body('availability').optional().isObject().withMessage('Availability must be an object'),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+  // performanceScore is on a 0-100 scale everywhere (seed, validation, AI request)
+  body('performanceScore').optional().isFloat({ min: 0, max: 100 }).withMessage('Performance score must be between 0 and 100'),
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({
@@ -195,6 +198,7 @@ router.post('/', requirePresident, sanitizeInput, [
     skills = [],
     maxHoursPerWeek = 40,
     availability = {},
+    performanceScore = 0,
   } = req.body;
 
   // Check if email already exists
@@ -240,6 +244,7 @@ router.post('/', requirePresident, sanitizeInput, [
         skills,
         maxHoursPerWeek,
         availability,
+        performanceScore: Number(performanceScore),
         isActive: true,
       },
       include: {
@@ -281,7 +286,7 @@ router.patch('/:id', requirePresident, sanitizeInput, [
   body('maxHoursPerWeek').optional().isInt({ min: 1, max: 168 }).withMessage('Max hours must be between 1 and 168'),
   body('availability').optional().isObject().withMessage('Availability must be an object'),
   body('performanceScore').optional().isFloat({ min: 0, max: 100 }).withMessage('Performance score must be between 0 and 100'),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({

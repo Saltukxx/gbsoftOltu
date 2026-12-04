@@ -1,33 +1,6 @@
-import Redis from 'ioredis';
+import type Redis from 'ioredis';
 import { logger } from '@/services/logger';
-
-// Create Redis client
-const redis = new Redis(process.env.REDIS_URL || 'redis://localhost:6379', {
-  retryStrategy(times) {
-    const delay = Math.min(times * 50, 2000);
-    return delay;
-  },
-  maxRetriesPerRequest: 3,
-  enableReadyCheck: true,
-  lazyConnect: true,
-});
-
-redis.on('connect', () => {
-  logger.info('Redis cache connected');
-});
-
-redis.on('error', (err) => {
-  logger.error('Redis cache error:', err);
-});
-
-redis.on('close', () => {
-  logger.warn('Redis cache connection closed');
-});
-
-// Connect to Redis
-redis.connect().catch((err) => {
-  logger.error('Failed to connect to Redis cache:', err);
-});
+import { redis } from '@/services/redis';
 
 export interface CacheOptions {
   ttl?: number; // Time to live in seconds

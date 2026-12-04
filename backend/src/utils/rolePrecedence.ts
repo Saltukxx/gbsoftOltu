@@ -9,6 +9,7 @@ const ROLE_PRECEDENCE: Record<UserRole, number> = {
   ADMIN: 4,
   SUPERVISOR: 3,
   OPERATOR: 2,
+  DEPO_KULLANICISI: 2,
   MESSENGER: 1,
 };
 

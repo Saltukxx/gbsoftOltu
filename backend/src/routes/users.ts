@@ -7,10 +7,10 @@ import { requirePresident, AuthenticatedRequest, revokeAllUserSessions } from '@
 import { UserRole } from '@prisma/client';
 import prisma from '@/db';
 
-const router = express.Router();
+const router: express.Router = express.Router();
 
 // Get all users with their roles (president only)
-router.get('/', requirePresident, asyncHandler(async (req: AuthenticatedRequest, res) => {
+router.get('/', requirePresident, asyncHandler(async (req: AuthenticatedRequest, res: express.Response) => {
   const users = await prisma.user.findMany({
     where: {
       isActive: true,
@@ -51,7 +51,7 @@ router.patch('/:id/role', requirePresident, [
   body('role')
     .isIn(Object.values(UserRole))
     .withMessage(`Role must be one of: ${Object.values(UserRole).join(', ')}`),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: express.Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({

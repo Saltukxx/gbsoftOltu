@@ -4,10 +4,10 @@ import { logger } from '@/services/logger';
 
 export interface ShiftValidationInput {
   employeeId: string;
-  day: string; // ISO date string YYYY-MM-DD
+  day: string | Date; // YYYY-MM-DD (or ISO / Date); normalized to UTC midnight
   slot: ShiftSlot;
   status?: ShiftStatus;
-  excludeShiftId?: string; // For updates, exclude the current shift from conflict checks
+  excludeShiftId?: string; // For updates, exclude the current shift from checks
 }
 
 export interface ValidationResult {
@@ -29,19 +29,216 @@ export interface Warning {
   details?: any;
 }
 
-// Shift time definitions (in hours from midnight)
-const SHIFT_TIMES: Record<ShiftSlot, { start: number; end: number }> = {
-  MORNING: { start: 8, end: 16 },      // 08:00-16:00
-  AFTERNOON: { start: 16, end: 24 },   // 16:00-00:00 (midnight)
-  NIGHT: { start: 0, end: 8 },         // 00:00-08:00
+/** A shift reduced to what the checks need. `day` is UTC midnight. */
+export interface ShiftLike {
+  id?: string;
+  day: Date;
+  slot: ShiftSlot;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const HOURS_PER_SHIFT = 8;
+
+/**
+ * Shift slots as absolute intervals relative to the shift's calendar day d (UTC):
+ * NIGHT d 00-08, MORNING d 08-16, AFTERNOON d 16-24. NIGHT of d+1 directly follows AFTERNOON of d.
+ */
+export const SHIFT_TIMES: Record<ShiftSlot, { start: number; end: number }> = {
+  NIGHT: { start: 0, end: 8 },
+  MORNING: { start: 8, end: 16 },
+  AFTERNOON: { start: 16, end: 24 },
 };
 
-// Default constraints (can be overridden from ShiftConstraint table)
-const DEFAULT_CONSTRAINTS = {
+// Keys stored in shift_constraints (seed writes the same snake_case keys)
+export const CONSTRAINT_KEYS = {
+  minRestHours: 'min_rest_hours',
+  maxHoursPerWeek: 'max_hours_per_week',
+  maxConsecutiveDays: 'max_consecutive_days',
+} as const;
+
+export const DEFAULT_CONSTRAINTS = {
   minRestHours: 12,
   maxHoursPerWeek: 40,
   maxConsecutiveDays: 6,
 };
+
+const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/**
+ * Normalize a date input to UTC midnight of its calendar date.
+ * 'YYYY-MM-DD...' strings use their literal date part (independent of timezone offset).
+ */
+export function normalizeDay(input: string | Date): Date {
+  if (typeof input === 'string') {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(input);
+    if (m) return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    input = new Date(input);
+  }
+  return new Date(Date.UTC(input.getUTCFullYear(), input.getUTCMonth(), input.getUTCDate()));
+}
+
+export function dayKey(d: Date): string {
+  return normalizeDay(d).toISOString().slice(0, 10);
+}
+
+/** Absolute [start, end) interval in ms of a shift. */
+export function slotInterval(day: Date, slot: ShiftSlot): { start: number; end: number } {
+  const base = normalizeDay(day).getTime();
+  const t = SHIFT_TIMES[slot];
+  return { start: base + t.start * HOUR_MS, end: base + t.end * HOUR_MS };
+}
+
+/** Monday 00:00 UTC .. next Monday 00:00 UTC (exclusive) of the ISO week containing `day`. */
+export function isoWeekRange(day: Date): { start: Date; end: Date } {
+  const d = normalizeDay(day);
+  const dow = d.getUTCDay(); // 0 = Sunday
+  const daysSinceMonday = (dow + 6) % 7;
+  const start = new Date(d.getTime() - daysSinceMonday * DAY_MS);
+  return { start, end: new Date(start.getTime() + 7 * DAY_MS) };
+}
+
+/** Monday (UTC midnight) of ISO-8601 week `week` of ISO year `year`. */
+export function isoWeekStart(year: number, week: number): Date {
+  // Jan 4th is always in ISO week 1
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const week1Monday = isoWeekRange(jan4).start;
+  return new Date(week1Monday.getTime() + (week - 1) * 7 * DAY_MS);
+}
+
+/**
+ * Minimum gap in hours between the candidate shift and each existing shift (both directions).
+ * Returns the offending shifts whose gap is below minRestHours (overlaps count as negative gaps).
+ */
+export function findRestViolations(
+  candidate: ShiftLike,
+  existing: ShiftLike[],
+  minRestHours: number
+): Array<{ shift: ShiftLike; restHours: number }> {
+  const c = slotInterval(candidate.day, candidate.slot);
+  const out: Array<{ shift: ShiftLike; restHours: number }> = [];
+  for (const s of existing) {
+    const o = slotInterval(s.day, s.slot);
+    if (o.start === c.start && o.end === c.end) continue; // same slot handled as DUPLICATE
+    const gapMs = o.start >= c.end ? o.start - c.end : c.start - o.end;
+    const restHours = gapMs / HOUR_MS;
+    if (restHours < minRestHours) out.push({ shift: s, restHours });
+  }
+  return out;
+}
+
+/** Hours already scheduled in the candidate's ISO week (excluding the candidate itself). */
+export function weeklyHours(candidateDay: Date, existing: ShiftLike[]): number {
+  const { start, end } = isoWeekRange(candidateDay);
+  return existing.filter(s => s.day >= start && s.day < end).length * HOURS_PER_SHIFT;
+}
+
+/** Length of the run of consecutive worked days that includes the candidate day (looks both ways). */
+export function consecutiveDaysWith(candidateDay: Date, existing: ShiftLike[]): number {
+  const days = new Set(existing.map(s => dayKey(s.day)));
+  const base = normalizeDay(candidateDay).getTime();
+  let count = 1;
+  for (let i = 1; days.has(dayKey(new Date(base - i * DAY_MS))); i++) count++;
+  for (let i = 1; days.has(dayKey(new Date(base + i * DAY_MS))); i++) count++;
+  return count;
+}
+
+/** Empty availability ({}), null, or a day without an entry means available. */
+export function isAvailable(availability: unknown, day: Date, slot: ShiftSlot): boolean {
+  if (!availability || typeof availability !== 'object' || Array.isArray(availability)) return true;
+  const dayName = DAY_NAMES[normalizeDay(day).getUTCDay()];
+  const slots = (availability as Record<string, unknown>)[dayName];
+  if (!Array.isArray(slots)) return true;
+  return slots.map(s => String(s).toLowerCase()).includes(slot.toLowerCase());
+}
+
+/**
+ * Pure validation core (no DB): used by validateShift and unit tests.
+ */
+export function evaluateShift(
+  candidate: ShiftLike,
+  existing: ShiftLike[],
+  limits: { minRestHours: number; maxHoursPerWeek: number; maxConsecutiveDays: number },
+  employee?: { availability?: unknown; isActive?: boolean } | null
+): ValidationResult {
+  const violations: Violation[] = [];
+  const warnings: Warning[] = [];
+  const cDay = normalizeDay(candidate.day);
+
+  const duplicate = existing.find(s => dayKey(s.day) === dayKey(cDay) && s.slot === candidate.slot);
+  if (duplicate) {
+    violations.push({
+      type: 'DUPLICATE',
+      message: 'Employee already has a shift assigned for this time slot',
+      severity: 'ERROR',
+      details: { existingShiftId: duplicate.id },
+    });
+  }
+
+  const rest = findRestViolations({ day: cDay, slot: candidate.slot }, existing, limits.minRestHours);
+  if (rest.length > 0) {
+    const worst = rest.reduce((a, b) => (b.restHours < a.restHours ? b : a));
+    violations.push({
+      type: 'REST_HOURS',
+      message: `Insufficient rest hours: ${worst.restHours}h between shifts (minimum: ${limits.minRestHours}h)`,
+      severity: 'ERROR',
+      details: {
+        conflictingShift: worst.shift.id,
+        conflictingDay: dayKey(worst.shift.day),
+        conflictingSlot: worst.shift.slot,
+        restHours: worst.restHours,
+        minRestHours: limits.minRestHours,
+      },
+    });
+  }
+
+  const currentHours = weeklyHours(cDay, existing);
+  const newTotalHours = currentHours + HOURS_PER_SHIFT;
+  if (newTotalHours > limits.maxHoursPerWeek) {
+    violations.push({
+      type: 'MAX_HOURS',
+      message: `Weekly hours limit would be exceeded: ${newTotalHours}h > ${limits.maxHoursPerWeek}h`,
+      severity: 'ERROR',
+      details: { currentHours, newTotalHours, maxHoursPerWeek: limits.maxHoursPerWeek },
+    });
+  } else if (newTotalHours > limits.maxHoursPerWeek * 0.9) {
+    warnings.push({
+      type: 'MAX_HOURS',
+      message: `Approaching weekly hours limit: ${newTotalHours}h / ${limits.maxHoursPerWeek}h`,
+      details: { currentHours, newTotalHours, maxHoursPerWeek: limits.maxHoursPerWeek },
+    });
+  }
+
+  if (employee === null) {
+    violations.push({ type: 'AVAILABILITY', message: 'Employee not found', severity: 'ERROR' });
+  } else if (employee) {
+    if (employee.isActive === false) {
+      warnings.push({ type: 'AVAILABILITY', message: 'Employee is not active' });
+    }
+    if (!isAvailable(employee.availability, cDay, candidate.slot)) {
+      warnings.push({
+        type: 'AVAILABILITY',
+        message: `Employee is not available for ${candidate.slot} shift on ${DAY_NAMES[cDay.getUTCDay()]}`,
+        details: { day: DAY_NAMES[cDay.getUTCDay()], slot: candidate.slot },
+      });
+    }
+  }
+
+  const consecutive = consecutiveDaysWith(cDay, existing);
+  if (consecutive > limits.maxConsecutiveDays) {
+    warnings.push({
+      type: 'CONSECUTIVE_DAYS',
+      message: `Employee would have ${consecutive} consecutive days of shifts (maximum: ${limits.maxConsecutiveDays})`,
+      details: { consecutiveDays: consecutive, maxConsecutiveDays: limits.maxConsecutiveDays },
+    });
+  }
+
+  return {
+    isValid: violations.every(v => v.severity !== 'ERROR'),
+    violations,
+    warnings,
+  };
+}
 
 /**
  * Validates a shift against system constraints without saving to database
@@ -54,515 +251,96 @@ export async function validateShift(
     maxConsecutiveDays?: number;
   }
 ): Promise<ValidationResult> {
-  const violations: Violation[] = [];
-  const warnings: Warning[] = [];
-
   try {
-    // Get constraints from database or use defaults
-    const systemConstraints = await getSystemConstraints();
-    const minRestHours = constraints?.minRestHours ?? systemConstraints.minRestHours ?? DEFAULT_CONSTRAINTS.minRestHours;
-    const maxHoursPerWeek = constraints?.maxHoursPerWeek ?? systemConstraints.maxHoursPerWeek ?? DEFAULT_CONSTRAINTS.maxHoursPerWeek;
-    const maxConsecutiveDays = constraints?.maxConsecutiveDays ?? systemConstraints.maxConsecutiveDays ?? DEFAULT_CONSTRAINTS.maxConsecutiveDays;
-
-    const shiftDate = new Date(input.day);
-    if (isNaN(shiftDate.getTime())) {
-      violations.push({
-        type: 'CONFLICT',
-        message: 'Invalid date format',
-        severity: 'ERROR',
-      });
-      return { isValid: false, violations, warnings };
-    }
-
-    // Normalize date to start of day
-    shiftDate.setHours(0, 0, 0, 0);
-
-    // 1. Check for duplicate shift (same employee, day, slot)
-    const duplicateCheck = await checkDuplicateShift(
-      input.employeeId,
-      shiftDate,
-      input.slot,
-      input.excludeShiftId
-    );
-    if (duplicateCheck) {
-      violations.push({
-        type: 'DUPLICATE',
-        message: 'Employee already has a shift assigned for this time slot',
-        severity: 'ERROR',
-        details: { existingShiftId: duplicateCheck },
-      });
-    }
-
-    // 2. Check for overlapping shifts (conflicts)
-    const conflictCheck = await checkShiftConflicts(
-      input.employeeId,
-      shiftDate,
-      input.slot,
-      input.excludeShiftId
-    );
-    if (conflictCheck.hasConflict) {
-      violations.push({
-        type: 'CONFLICT',
-        message: conflictCheck.message,
-        severity: 'ERROR',
-        details: conflictCheck.details,
-      });
-    }
-
-    // 3. Check minimum rest hours between consecutive shifts
-    const restHoursCheck = await checkRestHours(
-      input.employeeId,
-      shiftDate,
-      input.slot,
-      minRestHours,
-      input.excludeShiftId
-    );
-    if (!restHoursCheck.isValid) {
-      violations.push({
-        type: 'REST_HOURS',
-        message: restHoursCheck.message,
-        severity: 'ERROR',
-        details: restHoursCheck.details,
-      });
-    }
-
-    // 4. Check weekly hours limit
-    const weekCheck = await checkWeeklyHours(
-      input.employeeId,
-      shiftDate,
-      maxHoursPerWeek,
-      input.excludeShiftId
-    );
-    if (!weekCheck.isValid) {
-      violations.push({
-        type: 'MAX_HOURS',
-        message: weekCheck.message,
-        severity: weekCheck.wouldExceed ? 'ERROR' : 'WARNING',
-        details: weekCheck.details,
-      });
-    }
-
-    // 5. Check employee availability (if available in employee record)
-    const availabilityCheck = await checkEmployeeAvailability(
-      input.employeeId,
-      shiftDate,
-      input.slot
-    );
-    if (!availabilityCheck.isAvailable) {
-      warnings.push({
-        type: 'AVAILABILITY',
-        message: availabilityCheck.message,
-        details: availabilityCheck.details,
-      });
-    }
-
-    // 6. Check consecutive days limit
-    const consecutiveCheck = await checkConsecutiveDays(
-      input.employeeId,
-      shiftDate,
-      maxConsecutiveDays,
-      input.excludeShiftId
-    );
-    if (!consecutiveCheck.isValid) {
-      warnings.push({
-        type: 'CONSECUTIVE_DAYS',
-        message: consecutiveCheck.message,
-        details: consecutiveCheck.details,
-      });
-    }
-
-    return {
-      isValid: violations.filter(v => v.severity === 'ERROR').length === 0,
-      violations,
-      warnings,
-    };
-  } catch (error) {
-    logger.error('Error validating shift:', error);
-    violations.push({
-      type: 'CONFLICT',
-      message: 'An error occurred during validation',
-      severity: 'ERROR',
-      details: { error: error instanceof Error ? error.message : 'Unknown error' },
-    });
-    return { isValid: false, violations, warnings };
-  }
-}
-
-/**
- * Check for duplicate shift (same employee, day, slot)
- */
-async function checkDuplicateShift(
-  employeeId: string,
-  day: Date,
-  slot: ShiftSlot,
-  excludeShiftId?: string
-): Promise<string | null> {
-  const dayStart = new Date(day);
-  dayStart.setHours(0, 0, 0, 0);
-  const dayEnd = new Date(day);
-  dayEnd.setHours(23, 59, 59, 999);
-
-  const existing = await prisma.shift.findFirst({
-    where: {
-      employeeId,
-      day: {
-        gte: dayStart,
-        lte: dayEnd,
-      },
-      slot,
-      deletedAt: null,
-      ...(excludeShiftId ? { id: { not: excludeShiftId } } : {}),
-    },
-    select: { id: true },
-  });
-
-  return existing?.id ?? null;
-}
-
-/**
- * Check for overlapping shifts (conflicts)
- */
-async function checkShiftConflicts(
-  employeeId: string,
-  day: Date,
-  slot: ShiftSlot,
-  excludeShiftId?: string
-): Promise<{ hasConflict: boolean; message: string; details?: any }> {
-  // Get all shifts for this employee on the same day
-  const dayStart = new Date(day);
-  dayStart.setHours(0, 0, 0, 0);
-  const dayEnd = new Date(day);
-  dayEnd.setHours(23, 59, 59, 999);
-
-  const sameDayShifts = await prisma.shift.findMany({
-    where: {
-      employeeId,
-      day: {
-        gte: dayStart,
-        lte: dayEnd,
-      },
-      deletedAt: null,
-      ...(excludeShiftId ? { id: { not: excludeShiftId } } : {}),
-    },
-  });
-
-  // Check if there's already a shift in a different slot on the same day
-  // This is allowed, but we can warn if there are multiple shifts
-  if (sameDayShifts.length > 0) {
-    const conflictingSlot = sameDayShifts.find(s => s.slot !== slot);
-    if (conflictingSlot) {
-      // Multiple shifts on same day is allowed, but we can note it
-      return {
-        hasConflict: false,
-        message: `Employee has another shift (${conflictingSlot.slot}) on the same day`,
-        details: { otherShift: conflictingSlot.id, otherSlot: conflictingSlot.slot },
-      };
-    }
-  }
-
-  return { hasConflict: false, message: '' };
-}
-
-/**
- * Check minimum rest hours between consecutive shifts
- */
-async function checkRestHours(
-  employeeId: string,
-  day: Date,
-  slot: ShiftSlot,
-  minRestHours: number,
-  excludeShiftId?: string
-): Promise<{ isValid: boolean; message: string; details?: any }> {
-  const shiftTime = SHIFT_TIMES[slot];
-  const shiftStartHour = shiftTime.start;
-  const shiftEndHour = shiftTime.end === 0 ? 24 : shiftTime.end;
-
-  // Check previous day's shifts
-  const previousDay = new Date(day);
-  previousDay.setDate(previousDay.getDate() - 1);
-  previousDay.setHours(0, 0, 0, 0);
-
-  const previousDayShifts = await prisma.shift.findMany({
-    where: {
-      employeeId,
-      day: {
-        gte: previousDay,
-        lt: new Date(previousDay.getTime() + 24 * 60 * 60 * 1000),
-      },
-      deletedAt: null,
-      ...(excludeShiftId ? { id: { not: excludeShiftId } } : {}),
-    },
-  });
-
-  for (const prevShift of previousDayShifts) {
-    const prevShiftTime = SHIFT_TIMES[prevShift.slot];
-    const prevEndHour = prevShiftTime.end === 0 ? 24 : prevShiftTime.end;
-    
-    // Calculate rest hours
-    const restHours = shiftStartHour + (24 - prevEndHour);
-    
-    if (restHours < minRestHours) {
+    const cDay = normalizeDay(input.day);
+    if (isNaN(cDay.getTime())) {
       return {
         isValid: false,
-        message: `Insufficient rest hours: ${restHours}h between shifts (minimum: ${minRestHours}h)`,
-        details: {
-          previousShift: prevShift.id,
-          previousSlot: prevShift.slot,
-          restHours,
-          minRestHours,
-        },
+        violations: [{ type: 'CONFLICT', message: 'Invalid date format', severity: 'ERROR' }],
+        warnings: [],
       };
     }
-  }
 
-  // Check same day shifts (for NIGHT shift after AFTERNOON)
-  if (slot === ShiftSlot.NIGHT) {
-    const dayStart = new Date(day);
-    dayStart.setHours(0, 0, 0, 0);
-    const dayEnd = new Date(day);
-    dayEnd.setHours(23, 59, 59, 999);
+    const system = await getSystemConstraints();
+    const limits = {
+      minRestHours: constraints?.minRestHours ?? system.minRestHours ?? DEFAULT_CONSTRAINTS.minRestHours,
+      maxHoursPerWeek: constraints?.maxHoursPerWeek ?? system.maxHoursPerWeek ?? DEFAULT_CONSTRAINTS.maxHoursPerWeek,
+      maxConsecutiveDays:
+        constraints?.maxConsecutiveDays ?? system.maxConsecutiveDays ?? DEFAULT_CONSTRAINTS.maxConsecutiveDays,
+    };
 
-    const sameDayAfternoon = await prisma.shift.findFirst({
-      where: {
-        employeeId,
-        day: {
-          gte: dayStart,
-          lte: dayEnd,
+    // One query covering everything the checks need: the ISO week, the rest window (d-1..d+1)
+    // and the consecutive-days window in both directions.
+    const week = isoWeekRange(cDay);
+    const span = (limits.maxConsecutiveDays + 1) * DAY_MS;
+    const from = new Date(Math.min(week.start.getTime(), cDay.getTime() - span));
+    const to = new Date(Math.max(week.end.getTime(), cDay.getTime() + span + DAY_MS));
+
+    const [rows, employee] = await Promise.all([
+      prisma.shift.findMany({
+        where: {
+          employeeId: input.employeeId,
+          day: { gte: from, lt: to },
+          deletedAt: null,
+          status: { not: ShiftStatus.CANCELLED },
+          ...(input.excludeShiftId ? { id: { not: input.excludeShiftId } } : {}),
         },
-        slot: ShiftSlot.AFTERNOON,
-        deletedAt: null,
-        ...(excludeShiftId ? { id: { not: excludeShiftId } } : {}),
-      },
-    });
+        select: { id: true, day: true, slot: true },
+      }),
+      prisma.employee.findUnique({
+        where: { id: input.employeeId },
+        select: { availability: true, isActive: true, maxHoursPerWeek: true },
+      }),
+    ]);
 
-    if (sameDayAfternoon) {
-      const restHours = 0; // NIGHT starts immediately after AFTERNOON ends
-      if (restHours < minRestHours) {
-        return {
-          isValid: false,
-          message: `Insufficient rest hours: ${restHours}h between shifts (minimum: ${minRestHours}h)`,
-          details: {
-            previousShift: sameDayAfternoon.id,
-            previousSlot: sameDayAfternoon.slot,
-            restHours,
-            minRestHours,
-          },
-        };
-      }
+    if (employee?.maxHoursPerWeek && !constraints?.maxHoursPerWeek) {
+      limits.maxHoursPerWeek = Math.min(limits.maxHoursPerWeek, employee.maxHoursPerWeek);
     }
-  }
 
-  return { isValid: true, message: '' };
-}
-
-/**
- * Check weekly hours limit
- */
-async function checkWeeklyHours(
-  employeeId: string,
-  day: Date,
-  maxHoursPerWeek: number,
-  excludeShiftId?: string
-): Promise<{ isValid: boolean; wouldExceed: boolean; message: string; details?: any }> {
-  // Calculate week start (Monday)
-  const weekStart = new Date(day);
-  const dayOfWeek = weekStart.getDay();
-  const daysToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-  weekStart.setDate(weekStart.getDate() - daysToMonday);
-  weekStart.setHours(0, 0, 0, 0);
-
-  // Calculate week end (Sunday)
-  const weekEnd = new Date(weekStart);
-  weekEnd.setDate(weekEnd.getDate() + 6);
-  weekEnd.setHours(23, 59, 59, 999);
-
-  // Get all shifts in this week
-  const weekShifts = await prisma.shift.findMany({
-    where: {
-      employeeId,
-      day: {
-        gte: weekStart,
-        lte: weekEnd,
-      },
-      deletedAt: null,
-      ...(excludeShiftId ? { id: { not: excludeShiftId } } : {}),
-    },
-  });
-
-  // Calculate total hours (assuming 8 hours per shift)
-  const hoursPerShift = 8;
-  const currentHours = weekShifts.length * hoursPerShift;
-  const newTotalHours = currentHours + hoursPerShift;
-
-  if (newTotalHours > maxHoursPerWeek) {
+    return evaluateShift(
+      { day: cDay, slot: input.slot },
+      rows.map(r => ({ id: r.id, day: normalizeDay(r.day), slot: r.slot })),
+      limits,
+      employee
+    );
+  } catch (error) {
+    logger.error('Error validating shift:', error);
     return {
       isValid: false,
-      wouldExceed: true,
-      message: `Weekly hours limit would be exceeded: ${newTotalHours}h > ${maxHoursPerWeek}h`,
-      details: {
-        currentHours,
-        newTotalHours,
-        maxHoursPerWeek,
-        shiftsInWeek: weekShifts.length,
-      },
+      violations: [{
+        type: 'CONFLICT',
+        message: 'An error occurred during validation',
+        severity: 'ERROR',
+        details: { error: error instanceof Error ? error.message : 'Unknown error' },
+      }],
+      warnings: [],
     };
   }
-
-  // Warn if close to limit
-  if (newTotalHours > maxHoursPerWeek * 0.9) {
-    return {
-      isValid: true,
-      wouldExceed: false,
-      message: `Approaching weekly hours limit: ${newTotalHours}h / ${maxHoursPerWeek}h`,
-      details: {
-        currentHours,
-        newTotalHours,
-        maxHoursPerWeek,
-      },
-    };
-  }
-
-  return { isValid: true, wouldExceed: false, message: '' };
 }
 
 /**
- * Check employee availability
+ * Read constraints from shift_constraints (snake_case keys, see CONSTRAINT_KEYS).
  */
-async function checkEmployeeAvailability(
-  employeeId: string,
-  day: Date,
-  slot: ShiftSlot
-): Promise<{ isAvailable: boolean; message: string; details?: any }> {
-  const employee = await prisma.employee.findUnique({
-    where: { id: employeeId },
-    select: { availability: true, isActive: true },
-  });
-
-  if (!employee) {
-    return {
-      isAvailable: false,
-      message: 'Employee not found',
-    };
-  }
-
-  if (!employee.isActive) {
-    return {
-      isAvailable: false,
-      message: 'Employee is not active',
-    };
-  }
-
-  // Check availability if it's stored in the employee record
-  if (employee.availability) {
-    const availability = employee.availability as any;
-    const dayOfWeek = day.getDay(); // 0 = Sunday, 1 = Monday, etc.
-    const dayName = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'][dayOfWeek];
-
-    if (availability[dayName] && Array.isArray(availability[dayName])) {
-      const availableSlots = availability[dayName];
-      const slotLower = slot.toLowerCase();
-      
-      if (!availableSlots.includes(slotLower)) {
-        return {
-          isAvailable: false,
-          message: `Employee is not available for ${slot} shift on ${dayName}`,
-          details: {
-            day: dayName,
-            slot,
-            availableSlots,
-          },
-        };
-      }
-    }
-  }
-
-  return { isAvailable: true, message: '' };
-}
-
-/**
- * Check consecutive days limit
- */
-async function checkConsecutiveDays(
-  employeeId: string,
-  day: Date,
-  maxConsecutiveDays: number,
-  excludeShiftId?: string
-): Promise<{ isValid: boolean; message: string; details?: any }> {
-  // Check how many consecutive days the employee has shifts
-  let consecutiveDays = 1;
-  let checkDate = new Date(day);
-  checkDate.setDate(checkDate.getDate() - 1);
-
-  // Check backwards
-  while (consecutiveDays < maxConsecutiveDays + 1) {
-    const dayStart = new Date(checkDate);
-    dayStart.setHours(0, 0, 0, 0);
-    const dayEnd = new Date(checkDate);
-    dayEnd.setHours(23, 59, 59, 999);
-
-    const hasShift = await prisma.shift.findFirst({
-      where: {
-        employeeId,
-        day: {
-          gte: dayStart,
-          lte: dayEnd,
-        },
-        deletedAt: null,
-        ...(excludeShiftId ? { id: { not: excludeShiftId } } : {}),
-      },
-    });
-
-    if (!hasShift) break;
-    consecutiveDays++;
-    checkDate.setDate(checkDate.getDate() - 1);
-  }
-
-  if (consecutiveDays > maxConsecutiveDays) {
-    return {
-      isValid: false,
-      message: `Employee would have ${consecutiveDays} consecutive days of shifts (maximum: ${maxConsecutiveDays})`,
-      details: {
-        consecutiveDays,
-        maxConsecutiveDays,
-      },
-    };
-  }
-
-  return { isValid: true, message: '' };
-}
-
-/**
- * Get system constraints from database
- */
-async function getSystemConstraints(): Promise<{
+export async function getSystemConstraints(): Promise<{
   minRestHours?: number;
   maxHoursPerWeek?: number;
   maxConsecutiveDays?: number;
 }> {
   try {
-    const constraints = await prisma.shiftConstraint.findMany({
-      where: {
-        key: {
-          in: ['min_rest_hours', 'max_hours_per_week', 'max_consecutive_days'],
-        },
-      },
+    const rows = await prisma.shiftConstraint.findMany({
+      where: { key: { in: Object.values(CONSTRAINT_KEYS) } },
     });
-
-    const result: any = {};
-    for (const constraint of constraints) {
-      if (constraint.key === 'min_rest_hours') {
-        result.minRestHours = typeof constraint.value === 'number' ? constraint.value : Number(constraint.value);
-      } else if (constraint.key === 'max_hours_per_week') {
-        result.maxHoursPerWeek = typeof constraint.value === 'number' ? constraint.value : Number(constraint.value);
-      } else if (constraint.key === 'max_consecutive_days') {
-        result.maxConsecutiveDays = typeof constraint.value === 'number' ? constraint.value : Number(constraint.value);
-      }
+    const result: { minRestHours?: number; maxHoursPerWeek?: number; maxConsecutiveDays?: number } = {};
+    for (const row of rows) {
+      const n = Number(row.value as any);
+      if (!Number.isFinite(n)) continue;
+      if (row.key === CONSTRAINT_KEYS.minRestHours) result.minRestHours = n;
+      else if (row.key === CONSTRAINT_KEYS.maxHoursPerWeek) result.maxHoursPerWeek = n;
+      else if (row.key === CONSTRAINT_KEYS.maxConsecutiveDays) result.maxConsecutiveDays = n;
     }
-
     return result;
   } catch (error) {
     logger.error('Error fetching system constraints:', error);
     return {};
   }
 }
-

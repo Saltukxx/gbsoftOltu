@@ -1,18 +1,18 @@
-import express from 'express';
+import express, { Response } from 'express';
 import { query, validationResult } from 'express-validator';
 import { ShiftStatus } from '@prisma/client';
 import { asyncHandler } from '@/middleware/errorHandler';
 import { requireOperatorOrAbove, AuthenticatedRequest } from '@/middleware/auth';
-import { aiClient } from '@/services/aiClient';
+import { aiClient, computeFallbackEmissions } from '@/services/aiClient';
 import { logger } from '@/services/logger';
 import prisma from '@/db';
 
-const router = express.Router();
+const router: express.Router = express.Router();
 
 // Get dashboard summary
 router.get('/summary', requireOperatorOrAbove, [
   query('period').optional().isIn(['today', 'week', 'month']),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const period = req.query.period as string || 'today';
   
   const now = new Date();
@@ -35,6 +35,7 @@ router.get('/summary', requireOperatorOrAbove, [
   // Today's shifts
   const todayShifts = await prisma.shift.findMany({
     where: {
+      deletedAt: null,
       day: {
         gte: startDate,
         lte: now,
@@ -54,7 +55,7 @@ router.get('/summary', requireOperatorOrAbove, [
 
   // Active vehicles count
   const activeVehicles = await prisma.vehicle.count({
-    where: { isActive: true },
+    where: { isActive: true, deletedAt: null },
   });
 
   // Recent vehicle locations (last 30 minutes)
@@ -80,6 +81,7 @@ router.get('/summary', requireOperatorOrAbove, [
         { senderId: req.user!.id },
       ],
       createdAt: { gte: startDate },
+      deletedAt: null,
     },
     include: {
       sender: {
@@ -98,6 +100,7 @@ router.get('/summary', requireOperatorOrAbove, [
     where: {
       receiverId: req.user!.id,
       isRead: false,
+      deletedAt: null,
     },
   });
 
@@ -177,7 +180,7 @@ router.get('/summary', requireOperatorOrAbove, [
 router.get('/metrics', requireOperatorOrAbove, [
   query('metric').optional().isIn(['efficiency', 'fuel', 'alerts', 'shifts']),
   query('days').optional().isInt({ min: 1, max: 90 }),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const metric = req.query.metric as string;
   const days = parseInt(req.query.days as string) || 7;
   
@@ -190,6 +193,7 @@ router.get('/metrics', requireOperatorOrAbove, [
     // Shift efficiency over time
     const shifts = await prisma.shift.findMany({
       where: {
+        deletedAt: null,
         day: { gte: startDate },
         efficiencyScore: { not: null },
       },
@@ -262,7 +266,7 @@ router.get('/metrics', requireOperatorOrAbove, [
 // Get emissions estimate for the fleet
 router.get('/emissions', requireOperatorOrAbove, [
   query('period').optional().isIn(['week', 'month', 'quarter']),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const period = req.query.period as string || 'month';
   
   const now = new Date();
@@ -282,21 +286,21 @@ router.get('/emissions', requireOperatorOrAbove, [
       startDate.setMonth(now.getMonth() - 1);
   }
 
-  try {
-    // Get vehicle fleet with fuel consumption data
-    const vehicles = await prisma.vehicle.findMany({
-      where: { isActive: true },
-      include: {
-        fuelReports: {
-          where: {
-            createdAt: { gte: startDate }
-          }
+  // Get vehicle fleet with fuel consumption data
+  const vehicles = await prisma.vehicle.findMany({
+    where: { isActive: true, deletedAt: null },
+    include: {
+      fuelReports: {
+        where: {
+          createdAt: { gte: startDate }
         }
       }
-    });
+    }
+  });
 
-    // Prepare data for AI emissions calculation
-    const vehicleEmissionData = vehicles.map(vehicle => ({
+  // Prepare data for AI emissions calculation (ai-service/schemas/emissions.py)
+  const aiRequest = {
+    vehicles: vehicles.map(vehicle => ({
       vehicle_id: vehicle.id,
       vehicle_type: vehicle.type,
       fuel_type: vehicle.fuelType,
@@ -304,92 +308,50 @@ router.get('/emissions', requireOperatorOrAbove, [
       fuel_consumption_data: vehicle.fuelReports.map(report => ({
         date: report.period,
         fuel_consumed: report.consumptionLiters,
-        distance_traveled: (report.efficiency || 12) * report.consumptionLiters
+        distance_traveled: (report.efficiency || 0) * report.consumptionLiters
       }))
-    }));
+    })),
+    time_period: {
+      start_date: startDate.toISOString(),
+      end_date: now.toISOString()
+    },
+    include_indirect_emissions: false
+  };
 
-    const aiRequest = {
-      vehicles: vehicleEmissionData,
-      time_period: {
-        start_date: startDate.toISOString(),
-        end_date: now.toISOString()
-      },
-      include_indirect_emissions: true
-    };
+  const totalFuelConsumption = vehicles.reduce((total, vehicle) =>
+    total + vehicle.fuelReports.reduce((vTotal, report) => vTotal + report.consumptionLiters, 0), 0
+  );
+  const activeVehicleCount = vehicles.length;
 
-    const emissionsData = await aiClient.estimateEmissions(aiRequest);
-
-    // Get additional context
-    const totalFuelConsumption = vehicles.reduce((total, vehicle) => 
-      total + vehicle.fuelReports.reduce((vTotal, report) => vTotal + report.consumptionLiters, 0), 0
-    );
-
-    const activeVehicleCount = vehicles.length;
-
-    res.json({
-      period,
-      timeRange: {
-        start: startDate.toISOString(),
-        end: now.toISOString()
-      },
-      emissions: emissionsData,
-      context: {
-        totalFuelConsumption,
-        activeVehicleCount,
-        averageEmissionPerVehicle: emissionsData.total_emissions.CO2 / activeVehicleCount,
-        emissionTrend: 'stable' // Could be calculated from historical data
-      },
-      lastUpdated: new Date().toISOString()
-    });
-
+  let emissionsData;
+  let dataSource = 'ai_service';
+  try {
+    // aiClient falls back to computeFallbackEmissions on AI failure
+    emissionsData = await aiClient.estimateEmissions(aiRequest);
   } catch (error) {
     logger.error('Failed to get emissions data:', error);
-    
-    // Fallback to basic calculation if AI service is unavailable
-    const vehicles = await prisma.vehicle.findMany({
-      where: { isActive: true },
-      include: {
-        fuelReports: {
-          where: {
-            createdAt: { gte: startDate }
-          }
-        }
-      }
-    });
-
-    const totalFuelConsumption = vehicles.reduce((total, vehicle) => 
-      total + vehicle.fuelReports.reduce((vTotal, report) => vTotal + report.consumptionLiters, 0), 0
-    );
-
-    // Basic CO2 calculation (2.68 kg CO2 per liter diesel, 2.31 for gasoline)
-    const estimatedCO2 = totalFuelConsumption * 2.5; // Average factor
-
-    res.json({
-      period,
-      timeRange: {
-        start: startDate.toISOString(),
-        end: now.toISOString()
-      },
-      emissions: {
-        total_emissions: {
-          CO2: estimatedCO2,
-          NOx: estimatedCO2 * 0.01,
-          PM: estimatedCO2 * 0.0005
-        },
-        emissions_by_fuel_type: {
-          DIESEL: { CO2: estimatedCO2 * 0.7 },
-          GASOLINE: { CO2: estimatedCO2 * 0.3 }
-        }
-      },
-      context: {
-        totalFuelConsumption,
-        activeVehicleCount: vehicles.length,
-        dataSource: 'fallback_calculation',
-        note: 'AI service unavailable, using basic calculation'
-      },
-      lastUpdated: new Date().toISOString()
-    });
+    emissionsData = computeFallbackEmissions(aiRequest);
+    dataSource = 'fallback_calculation';
   }
+
+  const totalCO2 = Number(emissionsData?.total_emissions?.CO2) || 0;
+
+  res.json({
+    period,
+    timeRange: {
+      start: startDate.toISOString(),
+      end: now.toISOString()
+    },
+    emissions: emissionsData,
+    context: {
+      totalFuelConsumption,
+      activeVehicleCount,
+      averageEmissionPerVehicle: activeVehicleCount > 0 ? totalCO2 / activeVehicleCount : 0,
+      emissionTrend: 'stable',
+      dataSource,
+    },
+    lastUpdated: new Date().toISOString()
+  });
 }));
 
 export default router;

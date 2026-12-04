@@ -1,37 +1,43 @@
 import { Request, Response, NextFunction } from 'express';
-import DOMPurify from 'isomorphic-dompurify';
 import { logger } from '@/services/logger';
 
 /**
  * Input sanitization middleware
- * Prevents XSS attacks by sanitizing user input
- * Addresses Critical Issue #3 from lastcheck.md
+ * Prevents stored XSS by stripping HTML tags from user input.
+ *
+ * Plain text is NOT entity-encoded ("&" stays "&", "a < b" stays as is):
+ * the API returns JSON and the frontend escapes on render, so encoding
+ * here would only corrupt data. Password-like fields are never touched.
  */
 
 interface SanitizationOptions {
   allowedTags?: string[];
-  allowedAttributes?: { [key: string]: string[] };
-  stripTags?: boolean;
 }
 
 /**
- * Default sanitization configuration
- * Very restrictive - strips all HTML tags
+ * Default sanitization configuration - strips all HTML tags
  */
 const DEFAULT_CONFIG: SanitizationOptions = {
-  stripTags: true,
-  allowedTags: [], // No HTML tags allowed by default
-  allowedAttributes: {}
+  allowedTags: [],
 };
 
 /**
  * Configuration for message content
- * Allows basic formatting but nothing dangerous
+ * Allows basic formatting tags (without any attributes)
  */
-const MESSAGE_CONFIG = {
-  ALLOWED_TAGS: ['b', 'i', 'em', 'strong', 'br', 'p'],
-  ALLOWED_ATTR: {}
+const MESSAGE_CONFIG: SanitizationOptions = {
+  allowedTags: ['b', 'i', 'em', 'strong', 'br', 'p'],
 };
+
+// Fields that must never be modified (passwords, secrets, tokens)
+const SKIP_FIELD_PATTERN = /password|secret|token/i;
+
+// Elements whose whole content must be dropped, not only the tags
+const DANGEROUS_BLOCK_PATTERN = /<(script|style|iframe|object|embed|noscript|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+// HTML comments
+const COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
+// Any tag: "<" directly followed by a letter, "/" or "!" (so "a < b" is left alone)
+const TAG_PATTERN = /<\/?([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>|<![^>]*>/g;
 
 /**
  * Recursively sanitize an object
@@ -52,9 +58,10 @@ function sanitizeObject(obj: any, config: SanitizationOptions = DEFAULT_CONFIG):
   if (typeof obj === 'object') {
     const sanitized: any = {};
     for (const key in obj) {
-      if (obj.hasOwnProperty(key)) {
-        // Sanitize the value
-        sanitized[key] = sanitizeObject(obj[key], config);
+      if (Object.prototype.hasOwnProperty.call(obj, key)) {
+        sanitized[key] = SKIP_FIELD_PATTERN.test(key)
+          ? obj[key]
+          : sanitizeObject(obj[key], config);
       }
     }
     return sanitized;
@@ -65,19 +72,26 @@ function sanitizeObject(obj: any, config: SanitizationOptions = DEFAULT_CONFIG):
 }
 
 /**
- * Sanitize a string value
+ * Strip HTML tags from a string value (no entity encoding)
  */
 function sanitizeString(value: string, config: SanitizationOptions = DEFAULT_CONFIG): string {
   if (!value || typeof value !== 'string') {
     return value;
   }
 
-  // Use DOMPurify to sanitize
-  const purifyConfig = config.stripTags 
-    ? { ALLOWED_TAGS: config.allowedTags || [] }
-    : { ALLOWED_TAGS: config.allowedTags, ALLOWED_ATTR: config.allowedAttributes };
+  const allowed = new Set((config.allowedTags || []).map(t => t.toLowerCase()));
 
-  const sanitized = DOMPurify.sanitize(value, purifyConfig);
+  const sanitized = value
+    .replace(DANGEROUS_BLOCK_PATTERN, '')
+    .replace(COMMENT_PATTERN, '')
+    .replace(TAG_PATTERN, (match: string, tagName?: string) => {
+      if (tagName && allowed.has(tagName.toLowerCase())) {
+        // Keep allowed formatting tags, but drop all attributes
+        const closing = match.startsWith('</');
+        return closing ? `</${tagName.toLowerCase()}>` : `<${tagName.toLowerCase()}>`;
+      }
+      return '';
+    });
 
   // Log if content was modified (potential XSS attempt)
   if (sanitized !== value) {
@@ -128,27 +142,20 @@ export const sanitizeMessageInput = (
 ) => {
   try {
     if (req.body) {
-      // Sanitize content field with message-specific config
-      if (req.body.content) {
-        req.body.content = DOMPurify.sanitize(req.body.content, {
-          ALLOWED_TAGS: MESSAGE_CONFIG.ALLOWED_TAGS,
-          ALLOWED_ATTR: MESSAGE_CONFIG.ALLOWED_ATTR
-        });
+      // Sanitize content/notes with message-specific config
+      if (typeof req.body.content === 'string') {
+        req.body.content = sanitizeString(req.body.content, MESSAGE_CONFIG);
       }
 
-      // Sanitize notes field (if present)
-      if (req.body.notes) {
-        req.body.notes = DOMPurify.sanitize(req.body.notes, {
-          ALLOWED_TAGS: MESSAGE_CONFIG.ALLOWED_TAGS,
-          ALLOWED_ATTR: MESSAGE_CONFIG.ALLOWED_ATTR
-        });
+      if (typeof req.body.notes === 'string') {
+        req.body.notes = sanitizeString(req.body.notes, MESSAGE_CONFIG);
       }
 
       // Strip all HTML from other fields
       const fieldsToStrip = ['subject', 'title', 'name', 'description'];
       fieldsToStrip.forEach(field => {
-        if (req.body[field]) {
-          req.body[field] = sanitizeString(req.body[field], { stripTags: true });
+        if (typeof req.body[field] === 'string') {
+          req.body[field] = sanitizeString(req.body[field], DEFAULT_CONFIG);
         }
       });
     }
@@ -172,11 +179,7 @@ export const sanitizeShiftInput = (
   try {
     if (req.body && typeof req.body === 'object') {
       // Strip all HTML tags from all string fields
-      req.body = sanitizeObject(req.body, {
-        stripTags: true,
-        allowedTags: [],
-        allowedAttributes: {}
-      });
+      req.body = sanitizeObject(req.body, DEFAULT_CONFIG);
     }
 
     next();
@@ -186,71 +189,9 @@ export const sanitizeShiftInput = (
   }
 };
 
-/**
- * SQL injection prevention (additional layer)
- * Note: Prisma already prevents SQL injection, but this adds extra validation
- */
-export const validateSqlInjection = (
-  req: Request,
-  res: Response,
-  next: NextFunction
-) => {
-  const sqlPatterns = [
-    /(\b(SELECT|INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|EXEC|EXECUTE|UNION|DECLARE)\b)/gi,
-    /(--|;|\/\*|\*\/|xp_|sp_)/gi,
-    /('|"|`)/gi
-  ];
-
-  const checkForSqlInjection = (value: any): boolean => {
-    if (typeof value === 'string') {
-      return sqlPatterns.some(pattern => pattern.test(value));
-    }
-    if (typeof value === 'object' && value !== null) {
-      return Object.values(value).some(v => checkForSqlInjection(v));
-    }
-    return false;
-  };
-
-  try {
-    // Check query parameters
-    if (req.query && checkForSqlInjection(req.query)) {
-      logger.warn('Potential SQL injection attempt detected in query', {
-        ip: req.ip,
-        query: req.query,
-        path: req.path
-      });
-      return res.status(400).json({
-        success: false,
-        error: 'Invalid query parameters',
-        code: 'INVALID_INPUT'
-      });
-    }
-
-    // Check body
-    if (req.body && checkForSqlInjection(req.body)) {
-      logger.warn('Potential SQL injection attempt detected in body', {
-        ip: req.ip,
-        path: req.path,
-        userId: (req as any).user?.id
-      });
-      return res.status(400).json({
-        success: false,
-        error: 'Invalid request data',
-        code: 'INVALID_INPUT'
-      });
-    }
-
-    next();
-  } catch (error) {
-    logger.error('Error during SQL injection validation', { error });
-    next(error);
-  }
-};
-
 export default {
   sanitizeInput,
   sanitizeMessageInput,
   sanitizeShiftInput,
-  validateSqlInjection
 };
 

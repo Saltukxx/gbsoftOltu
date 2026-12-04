@@ -46,9 +46,9 @@ const envConfig: EnvConfig = {
     default: 'http://localhost:3000',
     description: 'Allowed CORS origin',
   },
-  SESSION_SECRET: {
+  TRUST_PROXY: {
     required: false,
-    description: 'Session signing secret (separate from JWT secret)',
+    description: "Express 'trust proxy' setting (e.g. 1 behind one nginx hop, 'loopback', or false). Unset = do not trust X-Forwarded-For",
   },
   MQTT_USERNAME: {
     required: false,
@@ -70,11 +70,12 @@ export function validateEnvironment(): void {
     const value = process.env[key];
 
     if (!value) {
-      if (config.required) {
-        errors.push(`Missing required environment variable: ${key} - ${config.description}`);
-      } else if (config.default) {
+      if (config.default) {
+        // Variables with a sensible default never block startup
         process.env[key] = config.default;
         warnings.push(`Using default value for ${key}: ${config.default}`);
+      } else if (config.required) {
+        errors.push(`Missing required environment variable: ${key} - ${config.description}`);
       } else {
         warnings.push(`Optional environment variable not set: ${key} - ${config.description}`);
       }
@@ -100,6 +101,24 @@ export function validateEnvironment(): void {
   }
 
   logger.info('Environment validation completed successfully');
+}
+
+/**
+ * Parse TRUST_PROXY into a value accepted by app.set('trust proxy', ...).
+ * Returns false when unset, so X-Forwarded-For is ignored unless explicitly configured.
+ */
+export function getTrustProxySetting(): boolean | number | string {
+  const raw = process.env.TRUST_PROXY?.trim();
+  if (!raw || raw === 'false' || raw === '0') {
+    return false;
+  }
+  if (raw === 'true') {
+    return true;
+  }
+  if (/^\d+$/.test(raw)) {
+    return parseInt(raw, 10);
+  }
+  return raw; // e.g. 'loopback', 'uniquelocal', or a comma separated subnet list
 }
 
 export function getEnvWithDefault(key: string, defaultValue: string): string {
@@ -140,13 +159,6 @@ function validateProductionSecurity(errors: string[]): void {
 
   if (process.env.JWT_REFRESH_SECRET && process.env.JWT_REFRESH_SECRET.length < 32) {
     errors.push('JWT_REFRESH_SECRET must be at least 32 characters long in production');
-  }
-
-  // Ensure separate session secret
-  if (!process.env.SESSION_SECRET) {
-    logger.warn('SESSION_SECRET not set, falling back to JWT_SECRET (not recommended)');
-  } else if (process.env.SESSION_SECRET === process.env.JWT_SECRET) {
-    errors.push('SESSION_SECRET should be different from JWT_SECRET in production');
   }
 
   // Validate database URL doesn't contain default credentials

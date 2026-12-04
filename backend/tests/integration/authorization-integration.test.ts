@@ -62,7 +62,11 @@ jest.mock('@/services/logger', () => ({
 jest.mock('@/services/aiClient', () => ({
   aiClient: {
     generateShiftPlan: jest.fn(),
+    predictFuelConsumption: jest.fn(),
+    estimateEmissions: jest.fn(),
   },
+  computeFallbackEmissions: jest.fn(() => ({ total_emissions: { CO2: 0, NOx: 0, PM: 0 } })),
+  EMISSION_FACTORS_KG_PER_L: { DIESEL: { CO2: 2.68, NOx: 0, PM: 0 }, GASOLINE: { CO2: 2.31, NOx: 0, PM: 0 } },
 }));
 
 const mockDb = require('@/db');

@@ -1,14 +1,14 @@
-import express from 'express';
+import express, { Response } from 'express';
 import { query, validationResult } from 'express-validator';
-import { ShiftStatus, VehicleType, FuelType } from '@prisma/client';
+import { ShiftStatus } from '@prisma/client';
 import { asyncHandler } from '@/middleware/errorHandler';
 import { requireSupervisorOrAbove, AuthenticatedRequest } from '@/middleware/auth';
-import { aiClient } from '@/services/aiClient';
+import { aiClient, computeFallbackEmissions, EMISSION_FACTORS_KG_PER_L } from '@/services/aiClient';
 import { logger } from '@/services/logger';
 import { cache } from '@/services/cache';
 import prisma from '@/db';
 
-const router = express.Router();
+const router: express.Router = express.Router();
 
 // Helper function to calculate date range based on period
 function getDateRange(period: string): { startDate: Date; endDate: Date } {
@@ -44,7 +44,7 @@ function getDateRange(period: string): { startDate: Date; endDate: Date } {
 // Get comprehensive analysis overview (with Redis caching)
 router.get('/overview', requireSupervisorOrAbove, [
   query('period').optional().isIn(['today', 'week', 'month', 'quarter']),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({
@@ -71,18 +71,20 @@ router.get('/overview', requireSupervisorOrAbove, [
     logger.debug(`Computing analysis overview for period: ${period}`);
     // 1. Municipality Overview
     const totalVehicles = await prisma.vehicle.count({
-      where: { isActive: true }
+      where: { isActive: true, deletedAt: null }
     });
 
     const totalEmployees = await prisma.employee.count({
       where: { 
         isActive: true,
+        deletedAt: null,
         user: { isActive: true }
       }
     });
 
     const shifts = await prisma.shift.findMany({
       where: {
+        deletedAt: null,
         day: {
           gte: startDate,
           lte: endDate,
@@ -104,7 +106,7 @@ router.get('/overview', requireSupervisorOrAbove, [
 
     // 2. Vehicle Fleet Analysis
     const vehicles = await prisma.vehicle.findMany({
-      where: { isActive: true },
+      where: { isActive: true, deletedAt: null },
       include: {
         fuelReports: {
           where: {
@@ -156,6 +158,7 @@ router.get('/overview', requireSupervisorOrAbove, [
     const employees = await prisma.employee.findMany({
       where: { 
         isActive: true,
+        deletedAt: null,
         user: { isActive: true }
       },
       include: {
@@ -164,6 +167,7 @@ router.get('/overview', requireSupervisorOrAbove, [
         },
         shifts: {
           where: {
+            deletedAt: null,
             day: { gte: startDate, lte: endDate }
           }
         }
@@ -207,7 +211,8 @@ router.get('/overview', requireSupervisorOrAbove, [
     // 4. Fuel Analysis
     const fuelReports = await prisma.fuelReport.findMany({
       where: {
-        createdAt: { gte: startDate }
+        createdAt: { gte: startDate },
+        vehicle: { deletedAt: null }
       },
       include: {
         vehicle: {
@@ -251,14 +256,11 @@ router.get('/overview', requireSupervisorOrAbove, [
       consumption
     })).sort((a, b) => a.period.localeCompare(b.period));
 
-    // 5. Carbon Emissions Analysis
-    let emissionsData;
-    try {
-      // Only try AI service if we have vehicles with fuel reports
-      const vehiclesWithFuelData = vehicles.filter(v => v.fuelReports.length > 0);
-      
-      if (vehiclesWithFuelData.length > 0) {
-        const vehicleEmissionData = vehiclesWithFuelData.map(vehicle => ({
+    // 5. Carbon Emissions Analysis (C2: read total_emissions.CO2 / emissions_by_fuel_type)
+    const emissionsRequest = {
+      vehicles: vehicles
+        .filter(v => v.fuelReports.length > 0)
+        .map(vehicle => ({
           vehicle_id: vehicle.id,
           vehicle_type: vehicle.type,
           fuel_type: vehicle.fuelType,
@@ -266,64 +268,43 @@ router.get('/overview', requireSupervisorOrAbove, [
           fuel_consumption_data: vehicle.fuelReports.map(report => ({
             date: report.period,
             fuel_consumed: report.consumptionLiters,
-            distance_traveled: (report.efficiency || 12) * report.consumptionLiters
+            distance_traveled: (report.efficiency || 0) * report.consumptionLiters
           }))
-        }));
+        })),
+      time_period: {
+        start_date: startDate.toISOString(),
+        end_date: endDate.toISOString()
+      },
+      include_indirect_emissions: false
+    };
 
-        const aiRequest = {
-          vehicles: vehicleEmissionData,
-          time_period: {
-            start_date: startDate.toISOString(),
-            end_date: endDate.toISOString()
-          },
-          include_indirect_emissions: true
-        };
-
-        emissionsData = await aiClient.estimateEmissions(aiRequest);
-      } else {
-        // No vehicles with fuel data, use zero emissions
-        throw new Error('No vehicles with fuel data');
+    let emissionsData;
+    if (emissionsRequest.vehicles.length === 0) {
+      emissionsData = computeFallbackEmissions(emissionsRequest);
+    } else {
+      try {
+        emissionsData = await aiClient.estimateEmissions(emissionsRequest);
+      } catch (error) {
+        logger.warn('AI emissions service unavailable, using fallback calculation', { error: error instanceof Error ? error.message : String(error) });
+        emissionsData = computeFallbackEmissions(emissionsRequest);
       }
-    } catch (error) {
-      logger.warn('AI emissions service unavailable, using fallback calculation', { error: error instanceof Error ? error.message : String(error) });
-      // Fallback calculation
-      const estimatedCO2 = totalFuelConsumption * 2.5; // Average factor
-      emissionsData = {
-        total_emissions: {
-          CO2: estimatedCO2 || 0,
-          NOx: (estimatedCO2 || 0) * 0.01,
-          PM: (estimatedCO2 || 0) * 0.0005
-        },
-        emissions_by_fuel_type: {
-          DIESEL: { CO2: (estimatedCO2 || 0) * 0.7 },
-          GASOLINE: { CO2: (estimatedCO2 || 0) * 0.3 }
-        }
-      };
     }
-
-    // Ensure emissionsData structure is valid
     if (!emissionsData || !emissionsData.total_emissions) {
-      emissionsData = {
-        total_emissions: {
-          CO2: 0,
-          NOx: 0,
-          PM: 0
-        },
-        emissions_by_fuel_type: {}
-      };
+      emissionsData = computeFallbackEmissions({ vehicles: [], time_period: emissionsRequest.time_period });
     }
 
-    // Emissions by vehicle type
+    // Emissions by vehicle type, using per-vehicle fuel type factors (diesel 2.68, gasoline 2.31 kg/L)
     const emissionsByVehicleType = Object.entries(vehicleDistribution).reduce((acc, [type, count]) => {
       const typeVehicles = vehicles.filter(v => v.type === type);
-      const typeFuelConsumption = typeVehicles.reduce((sum, v) => 
-        sum + (v.fuelReports || []).reduce((rSum, r) => rSum + (r.consumptionLiters || 0), 0), 0
-      );
-      const typeCO2 = typeFuelConsumption * 2.5; // Simplified calculation
+      const typeCO2 = typeVehicles.reduce((sum, v) => {
+        const liters = (v.fuelReports || []).reduce((rSum, r) => rSum + (r.consumptionLiters || 0), 0);
+        const factor = (EMISSION_FACTORS_KG_PER_L[v.fuelType] ?? EMISSION_FACTORS_KG_PER_L.DIESEL).CO2;
+        return sum + liters * factor;
+      }, 0);
       acc[type] = {
         vehicleCount: count,
-        totalCO2: typeCO2 || 0,
-        averageCO2PerVehicle: count > 0 ? (typeCO2 || 0) / count : 0
+        totalCO2: typeCO2,
+        averageCO2PerVehicle: count > 0 ? typeCO2 / count : 0
       };
       return acc;
     }, {} as Record<string, { vehicleCount: number; totalCO2: number; averageCO2PerVehicle: number }>);
@@ -378,7 +359,8 @@ router.get('/overview', requireSupervisorOrAbove, [
     };
 
     // Cache the result with appropriate TTL based on period
-    const cacheTTL = period === 'today' ? 60 : period === 'week' ? 300 : period === 'month' ? 600 : 1800; // 1min, 5min, 10min, 30min
+    // Short TTL: shift/fuel writes are not wired to invalidate this key, so keep staleness bounded.
+    const cacheTTL = period === 'today' ? 30 : 60;
     await cache.set(cacheKey, response, { ttl: cacheTTL });
     logger.debug(`Cached analysis overview for period: ${period} with TTL: ${cacheTTL}s`);
 

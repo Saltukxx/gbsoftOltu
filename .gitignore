@@ -18,3 +18,12 @@ LOGIN_CREDENTIALS.md
 SECURITY_DATA.md
 
 
+
+# local tooling
+.turbo/
+worktrees/
+.venv/
+__pycache__/
+
+# build output
+frontend/dist/

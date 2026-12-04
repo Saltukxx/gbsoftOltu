@@ -1,15 +1,14 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import { body, validationResult } from 'express-validator';
 import { asyncHandler, createAppError } from '@/middleware/errorHandler';
 import { logger } from '@/services/logger';
 import { securityAudit, SecurityEventType } from '@/services/securityAudit';
 import { generateTokenPair, refreshAccessToken, revokeToken, authMiddleware, AuthenticatedRequest, revokeAllUserSessions } from '@/middleware/auth';
-import { authLimiter } from '@/middleware/rateLimiting';
+import { authLimiter, refreshLimiter } from '@/middleware/rateLimiting';
 import prisma from '@/db';
 
-const router = express.Router();
+const router: express.Router = express.Router();
 
 // Login endpoint - Apply rate limiting to prevent brute force attacks
 router.post('/login', authLimiter, [
@@ -94,7 +93,7 @@ router.post('/login', authLimiter, [
 }));
 
 // Refresh token endpoint - Apply rate limiting to prevent token abuse
-router.post('/refresh', authLimiter, [
+router.post('/refresh', refreshLimiter, [
   body('refreshToken').notEmpty(),
 ], asyncHandler(async (req: express.Request, res: express.Response) => {
   const errors = validationResult(req);
@@ -131,7 +130,7 @@ router.post('/refresh', authLimiter, [
 }));
 
 // Get current user profile
-router.get('/me', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+router.get('/me', authMiddleware, asyncHandler(async (req: AuthenticatedRequest, res: express.Response) => {
   const user = await prisma.user.findUnique({
     where: { id: req.user!.id },
     select: {
@@ -167,7 +166,7 @@ router.get('/me', authMiddleware, asyncHandler(async (req: AuthenticatedRequest,
 // Logout endpoint with session revocation
 router.post('/logout', authMiddleware, [
   body('refreshToken').optional(),
-], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: express.Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ 
@@ -179,7 +178,7 @@ router.post('/logout', authMiddleware, [
   try {
     const token = req.headers.authorization?.replace('Bearer ', '');
     const { refreshToken } = req.body;
-    const sessionId = (req.user as any)?.sessionId;
+    const sessionId = req.user?.sessionId;
 
     // Revoke the access token and session
     if (token) {
@@ -236,7 +235,7 @@ router.post('/change-password', authMiddleware, authLimiter, [
       }
       return true;
     }),
-], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: express.Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ 

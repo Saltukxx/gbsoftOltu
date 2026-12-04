@@ -5,7 +5,8 @@
 import express from 'express';
 import { body, query, param, validationResult } from 'express-validator';
 import { asyncHandler, createAppError } from '@/middleware/errorHandler';
-import { AuthenticatedRequest } from '@/middleware/auth';
+import { AuthenticatedRequest, requireSupervisorOrAbove } from '@/middleware/auth';
+import prisma from '@/db';
 import { logger } from '@/services/logger';
 import { routeOptimizationService } from '@/services/routeOptimization';
 import type {
@@ -15,7 +16,10 @@ import type {
   VehicleProfile,
 } from '@/services/routeOptimization';
 
-const router = express.Router();
+const router: express.Router = express.Router();
+
+// C5: all route optimization endpoints require SUPERVISOR, ADMIN or PRESIDENT
+router.use(requireSupervisorOrAbove);
 
 /**
  * POST /api/routes/optimize
@@ -145,6 +149,16 @@ router.post(
       saveToDatabase,
     });
 
+    if (saveToDatabase) {
+      const vehicleExists = await prisma.vehicle.findFirst({
+        where: { id: vehicleId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!vehicleExists) {
+        throw createAppError('Vehicle not found', 404);
+      }
+    }
+
     try {
       // Prepare optimization request
       const optimizationRequest: OptimizationRequest = {
@@ -204,6 +218,14 @@ router.post(
         success: true,
         data: {
           optimizationId: savedOptimizationId,
+          // Same shape as the stored OptimizedRoute.optimizedPath: [{lat, lng, ...}]
+          optimizedPath: result.solution.sequence.map((node) => ({
+            lat: node.position[1],
+            lng: node.position[0],
+            id: node.id,
+            priority: node.priority,
+            metadata: node.metadata,
+          })),
           best: {
             sequence: result.solution.sequence,
             totalDistance: result.solution.totalDistance,
@@ -246,9 +268,10 @@ router.post(
         stack: error.stack,
       });
 
+      const isInputError = /no valid nodes|no nodes|invalid start position/i.test(error.message || '');
       throw createAppError(
-        error.message || 'Failed to optimize route',
-        500
+        isInputError ? error.message : 'Failed to optimize route',
+        isInputError ? 400 : 500
       );
     }
   })
@@ -287,72 +310,7 @@ router.get(
   })
 );
 
-/**
- * GET /api/routes/optimize/:id
- * Get a specific optimization by ID
- */
-router.get(
-  '/optimize/:id',
-  [param('id').isUUID().withMessage('ID must be a valid UUID')],
-  asyncHandler(async (req: AuthenticatedRequest, res: express.Response) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({
-        success: false,
-        errors: errors.array(),
-      });
-    }
-
-    const { id } = req.params;
-
-    const optimization = await routeOptimizationService.getOptimizationById(id);
-
-    if (!optimization) {
-      return res.status(404).json({
-        success: false,
-        error: 'Optimization not found',
-      });
-    }
-
-    res.json({
-      success: true,
-      data: optimization,
-    });
-  })
-);
-
-/**
- * PATCH /api/routes/optimize/:id/apply
- * Mark an optimization as applied
- */
-router.patch(
-  '/optimize/:id/apply',
-  [param('id').isUUID().withMessage('ID must be a valid UUID')],
-  asyncHandler(async (req: AuthenticatedRequest, res: express.Response) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({
-        success: false,
-        errors: errors.array(),
-      });
-    }
-
-    const { id } = req.params;
-
-    const optimization = await routeOptimizationService.markOptimizationAsApplied(id);
-
-    logger.info('Optimization marked as applied', {
-      userId: req.user?.id,
-      optimizationId: id,
-    });
-
-    res.json({
-      success: true,
-      data: optimization,
-    });
-  })
-);
-
+// NOTE: static /optimize/* paths must be declared before /optimize/:id
 /**
  * GET /api/routes/optimize/stats
  * Get optimization statistics
@@ -427,6 +385,72 @@ router.get(
           },
         ],
       },
+    });
+  })
+);
+
+/**
+ * GET /api/routes/optimize/:id
+ * Get a specific optimization by ID
+ */
+router.get(
+  '/optimize/:id',
+  [param('id').isUUID().withMessage('ID must be a valid UUID')],
+  asyncHandler(async (req: AuthenticatedRequest, res: express.Response) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        errors: errors.array(),
+      });
+    }
+
+    const { id } = req.params;
+
+    const optimization = await routeOptimizationService.getOptimizationById(id);
+
+    if (!optimization) {
+      return res.status(404).json({
+        success: false,
+        error: 'Optimization not found',
+      });
+    }
+
+    res.json({
+      success: true,
+      data: optimization,
+    });
+  })
+);
+
+/**
+ * PATCH /api/routes/optimize/:id/apply
+ * Mark an optimization as applied
+ */
+router.patch(
+  '/optimize/:id/apply',
+  [param('id').isUUID().withMessage('ID must be a valid UUID')],
+  asyncHandler(async (req: AuthenticatedRequest, res: express.Response) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({
+        success: false,
+        errors: errors.array(),
+      });
+    }
+
+    const { id } = req.params;
+
+    const optimization = await routeOptimizationService.markOptimizationAsApplied(id);
+
+    logger.info('Optimization marked as applied', {
+      userId: req.user?.id,
+      optimizationId: id,
+    });
+
+    res.json({
+      success: true,
+      data: optimization,
     });
   })
 );

@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { Response } from 'express';
 import { body, query, param, validationResult } from 'express-validator';
 import { TaskStatus, TaskPriority } from '@prisma/client';
 import { asyncHandler, createAppError } from '@/middleware/errorHandler';
@@ -22,7 +22,7 @@ import {
 import { UserRole } from '@prisma/client';
 import { isPresident } from '@/utils/rolePrecedence';
 
-const router = express.Router();
+const router: express.Router = express.Router();
 
 /**
  * POST /api/tasks
@@ -47,7 +47,7 @@ router.post(
     body('assigneeIds.*').isUUID().withMessage('Each assignee ID must be a valid UUID'),
   ],
   sanitizeInput,
-  asyncHandler(async (req: AuthenticatedRequest, res) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({
@@ -120,7 +120,7 @@ router.get(
       .isIn(Object.values(TaskPriority))
       .withMessage(`Priority must be one of: ${Object.values(TaskPriority).join(', ')}`),
   ],
-  asyncHandler(async (req: AuthenticatedRequest, res) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({
@@ -167,7 +167,7 @@ router.get(
       .isIn(Object.values(TaskPriority))
       .withMessage(`Priority must be one of: ${Object.values(TaskPriority).join(', ')}`),
   ],
-  asyncHandler(async (req: AuthenticatedRequest, res) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({
@@ -225,7 +225,7 @@ router.get(
       .isISO8601()
       .withMessage('Due date to must be a valid ISO8601 date'),
   ],
-  asyncHandler(async (req: AuthenticatedRequest, res) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({
@@ -275,7 +275,7 @@ router.get(
 router.get(
   '/:id',
   [param('id').isUUID().withMessage('Task ID must be a valid UUID')],
-  asyncHandler(async (req: AuthenticatedRequest, res) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({
@@ -315,7 +315,7 @@ router.patch(
       .withMessage('Completion note must be at most 500 characters'),
   ],
   sanitizeInput,
-  asyncHandler(async (req: AuthenticatedRequest, res) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({
@@ -449,7 +449,7 @@ router.patch(
     body('assigneeIds.*').optional().isUUID().withMessage('Each assignee ID must be a valid UUID'),
   ],
   sanitizeInput,
-  asyncHandler(async (req: AuthenticatedRequest, res) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({
@@ -549,7 +549,7 @@ router.delete(
   [
     param('id').isUUID().withMessage('Task ID must be a valid UUID'),
   ],
-  asyncHandler(async (req: AuthenticatedRequest, res) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
       return res.status(400).json({

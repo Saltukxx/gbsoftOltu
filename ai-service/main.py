@@ -1,39 +1,35 @@
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import uvicorn
 import os
 from dotenv import load_dotenv
 
+load_dotenv()
+
 from routers import shifts, fuel, emissions
-from utils.database import init_db
 from utils.logger import logger
 from utils.model_registry import get_model_registry
-from utils.auth import require_auth
+from utils.auth import verify_api_key
 
-load_dotenv()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup
-    logger.info("🚀 Starting Oltu AI Service...")
-    
-    # Initialize database connection
-    await init_db()
-    
-    # Load AI models
-    logger.info("📚 Loading AI models...")
+    logger.info("Starting Oltu AI Service...")
+
+    # Model artifacts are optional: on failure the predictors use heuristics.
     registry = get_model_registry()
-    registry.get_fuel_model()
-    registry.get_emission_forecaster()
-    logger.info("✅ Model artifacts loaded into memory")
-    
-    logger.info("✅ AI Service started successfully")
-    
+    for name, loader in (("fuel model", registry.get_fuel_model),
+                         ("emission forecaster", registry.get_emission_forecaster)):
+        try:
+            loader()
+        except Exception as exc:
+            logger.warning(f"Could not load {name}, using heuristic fallback: {exc}")
+
+    logger.info("AI Service started")
     yield
-    
-    # Shutdown
-    logger.info("🛑 Shutting down AI Service...")
+    logger.info("Shutting down AI Service...")
+
 
 app = FastAPI(
     title="Oltu Municipality AI Service",
@@ -42,7 +38,6 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# CORS middleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["https://gbsoftt.com", "http://localhost:3000"],
@@ -51,26 +46,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Include routers with authentication
-# Note: Authentication can be disabled by not setting AI_SERVICE_API_KEY env var (dev mode)
-app.include_router(
-    shifts.router, 
-    prefix="/ai/shifts", 
-    tags=["Shift Optimization"],
-    dependencies=[Depends(require_auth())]
-)
-app.include_router(
-    fuel.router, 
-    prefix="/ai/fuel", 
-    tags=["Fuel Prediction"],
-    dependencies=[Depends(require_auth())]
-)
-app.include_router(
-    emissions.router, 
-    prefix="/ai/emissions", 
-    tags=["Emissions Estimation"],
-    dependencies=[Depends(require_auth())]
-)
+# Authentication: see utils/auth.verify_api_key (bypassed only when
+# AI_SERVICE_API_KEY is unset and ENVIRONMENT=development).
+auth = [Depends(verify_api_key)]
+app.include_router(shifts.router, prefix="/ai/shifts", tags=["Shift Optimization"], dependencies=auth)
+app.include_router(fuel.router, prefix="/ai/fuel", tags=["Fuel Prediction"], dependencies=auth)
+app.include_router(emissions.router, prefix="/ai/emissions", tags=["Emissions Estimation"], dependencies=auth)
+
 
 @app.get("/")
 async def root():
@@ -86,6 +68,7 @@ async def root():
         }
     }
 
+
 @app.get("/health")
 async def health_check():
     return {
@@ -94,12 +77,13 @@ async def health_check():
         "version": "1.0.0"
     }
 
+
 if __name__ == "__main__":
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", 8000))
     debug = os.getenv("DEBUG", "true").lower() == "true"
     reload = os.getenv("RELOAD", "true").lower() == "true"
-    
+
     uvicorn.run(
         "main:app",
         host=host,

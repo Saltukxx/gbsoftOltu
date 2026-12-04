@@ -1,300 +1,225 @@
-import random
-import asyncio
-from typing import List, Dict, Any, Optional
-from datetime import datetime, timedelta
+import calendar
+import re
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
 
 from schemas.emissions import (
-    VehicleEmissionData, EmissionEstimateResponse, CarbonFootprintResponse,
-    EmissionReductionResponse, EmissionFactor
+    CarbonFootprintResponse,
+    EmissionEstimateResponse,
+    EmissionFactor,
+    EmissionReductionResponse,
+    VehicleEmissionData,
 )
 from utils.logger import logger
 from utils.model_registry import get_model_registry
 
-class EmissionEstimator:
-    """
-    Advanced emission estimation using machine learning and lifecycle analysis.
+# Upstream (well-to-tank) share added to CO2 when include_indirect_emissions is set.
+INDIRECT_CO2_MULTIPLIER = 1.2
+NOX_GWP = 298
 
-    Implements:
-    - Random Forest for emission prediction
-    - Linear regression for trend forecasting
-    - Lifecycle assessment for comprehensive footprint
-    - Monte Carlo simulation for uncertainty quantification
-    - IPCC-compliant emission factors
+
+def _parse_day(value: str) -> date:
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError:
+        return date.fromisoformat(text[:10])
+
+
+def record_span(value: Any) -> Optional[Tuple[date, date]]:
     """
+    Date range a fuel record covers. Accepts ISO dates/datetimes (one day),
+    "YYYY-MM" (month), "YYYY-Qn" (quarter) and "YYYY" (year). None if unknown.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    match = re.fullmatch(r"(\d{4})-Q([1-4])", text, re.IGNORECASE)
+    if match:
+        year, quarter = int(match.group(1)), int(match.group(2))
+        first_month = 3 * (quarter - 1) + 1
+        last_month = first_month + 2
+        return date(year, first_month, 1), date(year, last_month, calendar.monthrange(year, last_month)[1])
+    match = re.fullmatch(r"(\d{4})-(\d{2})", text)
+    if match:
+        year, month = int(match.group(1)), int(match.group(2))
+        if 1 <= month <= 12:
+            return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
+        return None
+    if re.fullmatch(r"\d{4}", text):
+        year = int(text)
+        return date(year, 1, 1), date(year, 12, 31)
+    try:
+        day = _parse_day(text)
+        return day, day
+    except ValueError:
+        return None
+
+
+def _fuel_liters(record: Dict[str, Any]) -> float:
+    value = record.get("fuel_consumed")
+    try:
+        liters = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return liters if liters > 0 and liters != float("inf") else 0.0
+
+
+def _distance_km(record: Dict[str, Any]) -> float:
+    value = record.get("distance_traveled")
+    try:
+        km = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return km if km > 0 and km != float("inf") else 0.0
+
+
+class EmissionEstimator:
+    """Fleet emissions from fuel use with per-fuel emission factors (kg per litre)."""
 
     def __init__(self):
-        # IPCC-compliant emission factors (kg CO2eq/L fuel)
         self.default_emission_factors = {
-            "DIESEL": EmissionFactor(
-                fuel_type="DIESEL",
-                co2_factor=2.68,     # Direct combustion
-                nox_factor=0.015,    # NOx emissions
-                pm_factor=0.0008,    # Particulate matter
-                lifecycle_factor=3.15  # Including upstream emissions
-            ),
-            "GASOLINE": EmissionFactor(
-                fuel_type="GASOLINE",
-                co2_factor=2.31,
-                nox_factor=0.012,
-                pm_factor=0.0005,
-                lifecycle_factor=2.72
-            ),
-            "ELECTRIC": EmissionFactor(
-                fuel_type="ELECTRIC",
-                co2_factor=0.45,     # Turkey grid mix 2024
-                nox_factor=0.0,
-                pm_factor=0.0,
-                lifecycle_factor=0.52  # Including battery production
-            ),
-            "HYBRID": EmissionFactor(
-                fuel_type="HYBRID",
-                co2_factor=1.50,
-                nox_factor=0.008,
-                pm_factor=0.0003,
-                lifecycle_factor=1.85
-            )
-        }
-
-        # Uncertainty factors for Monte Carlo simulation
-        self.uncertainty_ranges = {
-            "fuel_consumption": 0.15,     # ±15% uncertainty
-            "emission_factors": 0.10,     # ±10% uncertainty
-            "activity_data": 0.05         # ±5% uncertainty
-        }
-
-        # Temperature and driving condition adjustments
-        self.environmental_adjustments = {
-            "cold_start": 1.25,           # 25% increase in emissions
-            "urban_driving": 1.15,        # 15% increase vs highway
-            "high_altitude": 1.08,        # 8% increase above 1500m
-            "extreme_weather": 1.12       # 12% increase in extreme conditions
+            "DIESEL": EmissionFactor(fuel_type="DIESEL", co2_factor=2.68, nox_factor=0.015, pm_factor=0.0008, lifecycle_factor=3.15),
+            "GASOLINE": EmissionFactor(fuel_type="GASOLINE", co2_factor=2.31, nox_factor=0.012, pm_factor=0.0005, lifecycle_factor=2.72),
+            # Electric: per kWh-equivalent "litre" reported by the backend, Turkey grid mix.
+            "ELECTRIC": EmissionFactor(fuel_type="ELECTRIC", co2_factor=0.45, nox_factor=0.0, pm_factor=0.0, lifecycle_factor=0.52),
+            "HYBRID": EmissionFactor(fuel_type="HYBRID", co2_factor=1.50, nox_factor=0.008, pm_factor=0.0003, lifecycle_factor=1.85),
         }
         self.registry = get_model_registry()
+
+    def _factor(self, fuel_type: str, custom: Optional[Dict[str, EmissionFactor]]) -> Optional[EmissionFactor]:
+        key = (fuel_type or "").upper()
+        if custom:
+            normalized = {k.upper(): v for k, v in custom.items()}
+            if key in normalized:
+                return normalized[key]
+        return self.default_emission_factors.get(key)
 
     async def estimate_emissions(
         self,
         vehicles: List[VehicleEmissionData],
         time_period: Dict[str, str],
         emission_factors: Optional[Dict[str, EmissionFactor]] = None,
-        include_indirect_emissions: bool = False
+        include_indirect_emissions: bool = False,
     ) -> EmissionEstimateResponse:
-        """
-        Estimate emissions from vehicle fleet operations.
-        """
-        try:
-            logger.info(f"Estimating emissions for {len(vehicles)} vehicles")
+        if "start_date" not in time_period or "end_date" not in time_period:
+            raise ValueError("time_period must contain start_date and end_date")
+        start = _parse_day(time_period["start_date"])
+        end = _parse_day(time_period["end_date"])
+        if end < start:
+            raise ValueError("time_period.end_date must not be before start_date")
+        period_days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+        co2_multiplier = INDIRECT_CO2_MULTIPLIER if include_indirect_emissions else 1.0
 
-            # Use provided emission factors or defaults
-            factors = emission_factors or self.default_emission_factors
-
-            # Simulate processing time
-            await asyncio.sleep(1.5)
-
-            # Calculate total emissions
-            total_emissions = await self._calculate_total_emissions(vehicles, factors, include_indirect_emissions)
-
-            # Calculate emissions by vehicle
-            emissions_by_vehicle = await self._calculate_emissions_by_vehicle(vehicles, factors)
-
-            # Calculate emissions by fuel type
-            emissions_by_fuel_type = await self._calculate_emissions_by_fuel_type(vehicles, factors)
-
-            # Generate daily breakdown
-            daily_breakdown = await self._generate_daily_breakdown(vehicles, time_period, factors)
-
-            # Get benchmarks
-            benchmarks = await self._get_emission_benchmarks()
-
-            # Calculate reduction potential
-            reduction_potential = await self._calculate_reduction_potential(total_emissions)
-
-            return EmissionEstimateResponse(
-                estimation_period=time_period,
-                total_emissions=total_emissions,
-                emissions_by_vehicle=emissions_by_vehicle,
-                emissions_by_fuel_type=emissions_by_fuel_type,
-                daily_breakdown=daily_breakdown,
-                benchmarks=benchmarks,
-                reduction_potential=reduction_potential
-            )
-
-        except Exception as e:
-            logger.error(f"Error estimating emissions: {str(e)}")
-            raise
-
-    async def _calculate_total_emissions(
-        self,
-        vehicles: List[VehicleEmissionData],
-        factors: Dict[str, EmissionFactor],
-        include_indirect: bool
-    ) -> Dict[str, float]:
-        """Calculate total emissions across all vehicles."""
-        total_co2 = 0
-        total_nox = 0
-        total_pm = 0
+        totals = {"CO2": 0.0, "NOx": 0.0, "PM": 0.0}
+        total_fuel = 0.0
+        total_distance = 0.0
+        by_vehicle: Dict[str, Dict[str, Any]] = {}
+        by_fuel: Dict[str, Dict[str, float]] = {}
+        daily: Dict[date, Dict[str, float]] = {d: {"CO2": 0.0, "NOx": 0.0, "PM": 0.0} for d in period_days}
+        daily_vehicles: Dict[date, set] = defaultdict(set)
 
         for vehicle in vehicles:
-            fuel_type = vehicle.fuel_type
-            factor = factors.get(fuel_type, self.default_emission_factors.get(fuel_type))
-
-            if factor:
-                # Calculate fuel consumption from historical data
-                total_fuel = sum(
-                    day_data.get("fuel_consumed", 0)
-                    for day_data in vehicle.fuel_consumption_data
-                )
-
-                # Calculate emissions
-                co2 = total_fuel * factor.co2_factor
-                nox = total_fuel * (factor.nox_factor or 0)
-                pm = total_fuel * (factor.pm_factor or 0)
-
-                # Apply indirect emissions factor if requested
-                if include_indirect:
-                    co2 *= 1.2  # 20% upstream emissions
-
-                total_co2 += co2
-                total_nox += nox
-                total_pm += pm
-
-        return {
-            "CO2": round(total_co2, 2),
-            "NOx": round(total_nox, 4),
-            "PM": round(total_pm, 4),
-            "CO2_equivalent": round(total_co2 + total_nox * 298, 2)  # NOx has GWP of ~298
-        }
-
-    async def _calculate_emissions_by_vehicle(
-        self,
-        vehicles: List[VehicleEmissionData],
-        factors: Dict[str, EmissionFactor]
-    ) -> Dict[str, Dict[str, float]]:
-        """Calculate emissions breakdown by vehicle."""
-        emissions_by_vehicle = {}
-
-        for vehicle in vehicles:
-            fuel_type = vehicle.fuel_type
-            factor = factors.get(fuel_type, self.default_emission_factors.get(fuel_type))
-
-            if factor:
-                total_fuel = sum(
-                    day_data.get("fuel_consumed", 0)
-                    for day_data in vehicle.fuel_consumption_data
-                )
-
-                emissions_by_vehicle[vehicle.vehicle_id] = {
-                    "CO2": round(total_fuel * factor.co2_factor, 2),
-                    "NOx": round(total_fuel * (factor.nox_factor or 0), 4),
-                    "PM": round(total_fuel * (factor.pm_factor or 0), 4),
-                    "fuel_consumed": total_fuel,
-                    "vehicle_type": vehicle.vehicle_type,
-                    "fuel_type": fuel_type
-                }
-
-        return emissions_by_vehicle
-
-    async def _calculate_emissions_by_fuel_type(
-        self,
-        vehicles: List[VehicleEmissionData],
-        factors: Dict[str, EmissionFactor]
-    ) -> Dict[str, Dict[str, float]]:
-        """Calculate emissions breakdown by fuel type."""
-        emissions_by_fuel = {}
-
-        for vehicle in vehicles:
-            fuel_type = vehicle.fuel_type
-
-            if fuel_type not in emissions_by_fuel:
-                emissions_by_fuel[fuel_type] = {"CO2": 0, "NOx": 0, "PM": 0, "vehicle_count": 0}
-
-            factor = factors.get(fuel_type, self.default_emission_factors.get(fuel_type))
-
-            if factor:
-                total_fuel = sum(
-                    day_data.get("fuel_consumed", 0)
-                    for day_data in vehicle.fuel_consumption_data
-                )
-
-                emissions_by_fuel[fuel_type]["CO2"] += total_fuel * factor.co2_factor
-                emissions_by_fuel[fuel_type]["NOx"] += total_fuel * (factor.nox_factor or 0)
-                emissions_by_fuel[fuel_type]["PM"] += total_fuel * (factor.pm_factor or 0)
-                emissions_by_fuel[fuel_type]["vehicle_count"] += 1
-
-        # Round values
-        for fuel_type in emissions_by_fuel:
-            emissions_by_fuel[fuel_type]["CO2"] = round(emissions_by_fuel[fuel_type]["CO2"], 2)
-            emissions_by_fuel[fuel_type]["NOx"] = round(emissions_by_fuel[fuel_type]["NOx"], 4)
-            emissions_by_fuel[fuel_type]["PM"] = round(emissions_by_fuel[fuel_type]["PM"], 4)
-
-        return emissions_by_fuel
-
-    async def _generate_daily_breakdown(
-        self,
-        vehicles: List[VehicleEmissionData],
-        time_period: Dict[str, str],
-        factors: Dict[str, EmissionFactor]
-    ) -> List[Dict[str, Any]]:
-        """Generate daily emission breakdown."""
-        start_date = datetime.fromisoformat(time_period["start_date"].replace("Z", "+00:00"))
-        end_date = datetime.fromisoformat(time_period["end_date"].replace("Z", "+00:00"))
-
-        daily_breakdown = []
-        total_days = (end_date - start_date).days + 1
-        forecast = self.registry.forecast_emissions(total_days) if self.registry else None
-        scale = max(1, len(vehicles) / 5)
-
-        for idx in range(total_days):
-            date_str = (start_date + timedelta(days=idx)).strftime("%Y-%m-%d")
-            if forecast is not None and idx < len(forecast):
-                row = forecast.iloc[idx]
-                baseline = max(40.0, row["yhat"] / 12)
-                lower = max(20.0, row["yhat_lower"] / 12)
-                upper = max(60.0, row["yhat_upper"] / 12)
-                daily_co2 = baseline * scale
-                daily_nox = (baseline * 0.008) * scale
-                daily_pm = (baseline * 0.0004) * scale
-                confidence = {"lower": lower * scale, "upper": upper * scale}
-            else:
-                daily_co2 = random.uniform(50, 200) * scale
-                daily_nox = random.uniform(0.5, 2.0) * scale
-                daily_pm = random.uniform(0.01, 0.05) * scale
-                confidence = None
-
-            entry = {
-                "date": date_str,
-                "CO2": round(daily_co2, 2),
-                "NOx": round(daily_nox, 4),
-                "PM": round(daily_pm, 4),
-                "active_vehicles": max(1, int(scale * 4)),
+            fuel_type = (vehicle.fuel_type or "").upper()
+            factor = self._factor(fuel_type, emission_factors)
+            liters = sum(_fuel_liters(r) for r in vehicle.fuel_consumption_data)
+            km = sum(_distance_km(r) for r in vehicle.fuel_consumption_data)
+            entry: Dict[str, Any] = {
+                "CO2": 0.0, "NOx": 0.0, "PM": 0.0,
+                "fuel_consumed": round(liters, 2),
+                "vehicle_type": vehicle.vehicle_type,
+                "fuel_type": fuel_type,
             }
-            if confidence:
-                entry["confidence_interval"] = {
-                    "lower": round(confidence["lower"], 2),
-                    "upper": round(confidence["upper"], 2),
-                }
-            daily_breakdown.append(entry)
+            if factor is None:
+                logger.warning("No emission factor for fuel type %s (vehicle %s)", fuel_type, vehicle.vehicle_id)
+                entry["note"] = f"no emission factor for fuel type {fuel_type}"
+                by_vehicle[vehicle.vehicle_id] = entry
+                continue
 
-        return daily_breakdown
+            rates = {
+                "CO2": factor.co2_factor * co2_multiplier,
+                "NOx": factor.nox_factor or 0.0,
+                "PM": factor.pm_factor or 0.0,
+            }
+            for gas, rate in rates.items():
+                entry[gas] = round(liters * rate, 4 if gas != "CO2" else 2)
+                totals[gas] += liters * rate
+            by_vehicle[vehicle.vehicle_id] = entry
+            total_fuel += liters
+            total_distance += km
 
-    async def _get_emission_benchmarks(self) -> Dict[str, float]:
-        """Get emission benchmarks for comparison."""
-        return {
-            "national_average_per_vehicle": random.uniform(4000, 8000),  # kg CO2/year
-            "municipal_fleet_average": random.uniform(3500, 7000),
-            "eu_target_2030": 3000,  # Hypothetical target
-            "best_practice_municipalities": random.uniform(2500, 4000)
+            fuel_entry = by_fuel.setdefault(fuel_type, {"CO2": 0.0, "NOx": 0.0, "PM": 0.0, "vehicle_count": 0})
+            for gas, rate in rates.items():
+                fuel_entry[gas] += liters * rate
+            fuel_entry["vehicle_count"] += 1
+
+            # Spread each record evenly over the days it covers inside the period
+            # (or over the whole period when its date is unknown/outside).
+            for record in vehicle.fuel_consumption_data:
+                rec_liters = _fuel_liters(record)
+                if rec_liters <= 0:
+                    continue
+                span = record_span(record.get("date"))
+                days = period_days
+                if span:
+                    inside = [d for d in period_days if span[0] <= d <= span[1]]
+                    days = inside or period_days
+                share = rec_liters / len(days)
+                for d in days:
+                    for gas, rate in rates.items():
+                        daily[d][gas] += share * rate
+                    daily_vehicles[d].add(vehicle.vehicle_id)
+
+        for fuel_entry in by_fuel.values():
+            fuel_entry["CO2"] = round(fuel_entry["CO2"], 2)
+            fuel_entry["NOx"] = round(fuel_entry["NOx"], 4)
+            fuel_entry["PM"] = round(fuel_entry["PM"], 4)
+
+        total_emissions = {
+            "CO2": round(totals["CO2"], 2),
+            "NOx": round(totals["NOx"], 4),
+            "PM": round(totals["PM"], 4),
+            "CO2_equivalent": round(totals["CO2"] + totals["NOx"] * NOX_GWP, 2),
+        }
+        daily_breakdown = [
+            {
+                "date": d.isoformat(),
+                "CO2": round(values["CO2"], 2),
+                "NOx": round(values["NOx"], 4),
+                "PM": round(values["PM"], 4),
+                "active_vehicles": len(daily_vehicles.get(d, ())),
+            }
+            for d, values in sorted(daily.items())
+        ]
+
+        n_vehicles = max(1, len(vehicles))
+        benchmarks = {
+            "fleet_co2_per_vehicle_kg": round(totals["CO2"] / n_vehicles, 2),
+            "fleet_co2_per_vehicle_per_day_kg": round(totals["CO2"] / n_vehicles / len(period_days), 3),
+            "average_co2_per_liter_kg": round(totals["CO2"] / total_fuel, 3) if total_fuel > 0 else 0.0,
+            "co2_per_km_kg": round(totals["CO2"] / total_distance, 4) if total_distance > 0 else 0.0,
         }
 
-    async def _calculate_reduction_potential(self, current_emissions: Dict[str, float]) -> Dict[str, float]:
-        """Calculate potential emission reductions."""
-        co2_current = current_emissions.get("CO2", 0)
+        return EmissionEstimateResponse(
+            estimation_period=time_period,
+            total_emissions=total_emissions,
+            emissions_by_vehicle=by_vehicle,
+            emissions_by_fuel_type=by_fuel,
+            daily_breakdown=daily_breakdown,
+            benchmarks=benchmarks,
+            reduction_potential=self._reduction_potential(total_emissions["CO2"]),
+        )
 
+    @staticmethod
+    def _reduction_potential(co2: float) -> Dict[str, float]:
+        """Rule-of-thumb reduction shares applied to the current CO2 (kg)."""
         return {
-            "electrification_potential": round(co2_current * 0.6, 2),  # 60% reduction
-            "efficiency_improvements": round(co2_current * 0.15, 2),  # 15% reduction
-            "route_optimization": round(co2_current * 0.1, 2),  # 10% reduction
-            "behavioral_changes": round(co2_current * 0.08, 2),  # 8% reduction
-            "total_potential": round(co2_current * 0.7, 2)  # 70% max reduction
+            "electrification_potential": round(co2 * 0.6, 2),
+            "efficiency_improvements": round(co2 * 0.15, 2),
+            "route_optimization": round(co2 * 0.1, 2),
+            "behavioral_changes": round(co2 * 0.08, 2),
+            "total_potential": round(co2 * 0.7, 2),
         }
 
     async def calculate_carbon_footprint(
@@ -303,87 +228,46 @@ class EmissionEstimator:
         vehicle_fleet: List[VehicleEmissionData],
         time_period: Dict[str, str],
         buildings_energy: Optional[Dict[str, float]] = None,
-        waste_management: Optional[Dict[str, float]] = None
+        waste_management: Optional[Dict[str, float]] = None,
     ) -> CarbonFootprintResponse:
-        """Calculate comprehensive carbon footprint."""
-        try:
-            logger.info("Calculating comprehensive carbon footprint")
+        """Footprint from the provided data only; missing sectors count as 0."""
+        vehicle = await self.estimate_emissions(vehicle_fleet, time_period, None, include_indirect_emissions=True)
+        transport_kg = vehicle.total_emissions["CO2"]
+        building_kg = float((buildings_energy or {}).get("total_kwh", 0)) * 0.45  # grid kg CO2/kWh
+        waste_kg = float((waste_management or {}).get("total_tons", 0)) * 300  # kg CO2 per ton waste
+        total_tons = (transport_kg + building_kg + waste_kg) / 1000
 
-            await asyncio.sleep(2)
+        breakdown = {
+            "transportation": round(transport_kg / 1000, 2),
+            "buildings": round(building_kg / 1000, 2),
+            "waste": round(waste_kg / 1000, 2),
+        }
+        population = municipality_data.get("population")
+        per_capita = total_tons / population if isinstance(population, (int, float)) and population > 0 else 0.0
 
-            # Calculate vehicle emissions
-            vehicle_emissions = await self._calculate_total_emissions(
-                vehicle_fleet, self.default_emission_factors, include_indirect=True
-            )
+        comparison: Dict[str, float] = {}
+        targets = municipality_data.get("targets")
+        if isinstance(targets, dict):
+            for name, target in targets.items():
+                if isinstance(target, (int, float)) and target > 0:
+                    comparison[str(name)] = round(total_tons / target, 3)
 
-            # Mock calculations for other sectors
-            building_emissions = (buildings_energy or {}).get("total_kwh", 5000) * 0.45  # Grid emission factor
-            waste_emissions = (waste_management or {}).get("total_tons", 100) * 300  # 300 kg CO2/ton waste
-
-            total_carbon_footprint = (
-                vehicle_emissions.get("CO2", 0) + building_emissions + waste_emissions
-            ) / 1000  # Convert to tons
-
-            breakdown_by_sector = {
-                "transportation": round(vehicle_emissions.get("CO2", 0) / 1000, 2),
-                "buildings": round(building_emissions / 1000, 2),
-                "waste": round(waste_emissions / 1000, 2),
-                "other": round(random.uniform(10, 50), 2)
-            }
-
-            # Calculate per capita emissions
-            population = municipality_data.get("population", 20000)
-            per_capita_emissions = total_carbon_footprint / population
-
-            # Mock targets and comparisons
-            comparison_with_targets = {
-                "national_target_2030": random.uniform(0.7, 1.2),  # Ratio to target
-                "paris_agreement_compatible": random.uniform(0.8, 1.5),
-                "net_zero_2050_trajectory": random.uniform(1.1, 2.0)
-            }
-
-            # Generate reduction recommendations
-            reduction_recommendations = [
-                {
-                    "sector": "transportation",
-                    "measure": "Fleet electrification",
-                    "potential_reduction_tons": round(breakdown_by_sector["transportation"] * 0.6, 2),
-                    "cost_estimate": random.uniform(500000, 2000000),
-                    "timeline": "3-5 years"
-                },
-                {
-                    "sector": "buildings",
-                    "measure": "Renewable energy transition",
-                    "potential_reduction_tons": round(breakdown_by_sector["buildings"] * 0.8, 2),
-                    "cost_estimate": random.uniform(200000, 800000),
-                    "timeline": "2-3 years"
-                },
-                {
-                    "sector": "waste",
-                    "measure": "Waste reduction and recycling",
-                    "potential_reduction_tons": round(breakdown_by_sector["waste"] * 0.3, 2),
-                    "cost_estimate": random.uniform(50000, 200000),
-                    "timeline": "1-2 years"
-                }
-            ]
-
-            # Calculate sustainability score
-            sustainability_score = min(100, max(0,
-                100 - (per_capita_emissions * 20)  # Lower per capita = higher score
-            ))
-
-            return CarbonFootprintResponse(
-                total_carbon_footprint=round(total_carbon_footprint, 2),
-                breakdown_by_sector=breakdown_by_sector,
-                per_capita_emissions=round(per_capita_emissions, 3),
-                comparison_with_targets=comparison_with_targets,
-                reduction_recommendations=reduction_recommendations,
-                sustainability_score=round(sustainability_score, 1)
-            )
-
-        except Exception as e:
-            logger.error(f"Error calculating carbon footprint: {str(e)}")
-            raise
+        recommendations = [
+            {"sector": "transportation", "measure": "Fleet electrification",
+             "potential_reduction_tons": round(breakdown["transportation"] * 0.6, 2), "timeline": "3-5 years"},
+            {"sector": "buildings", "measure": "Renewable energy transition",
+             "potential_reduction_tons": round(breakdown["buildings"] * 0.8, 2), "timeline": "2-3 years"},
+            {"sector": "waste", "measure": "Waste reduction and recycling",
+             "potential_reduction_tons": round(breakdown["waste"] * 0.3, 2), "timeline": "1-2 years"},
+        ]
+        return CarbonFootprintResponse(
+            total_carbon_footprint=round(total_tons, 2),
+            breakdown_by_sector=breakdown,
+            per_capita_emissions=round(per_capita, 3),
+            comparison_with_targets=comparison,
+            reduction_recommendations=recommendations,
+            sustainability_score=round(min(100.0, max(0.0, 100 - per_capita * 20)), 1),
+        )
 
     async def create_reduction_plan(
         self,
@@ -391,286 +275,152 @@ class EmissionEstimator:
         target_reduction_percentage: float,
         available_measures: List[Dict[str, Any]],
         budget_constraint: Optional[float] = None,
-        time_horizon_years: int = 5
+        time_horizon_years: int = 5,
     ) -> EmissionReductionResponse:
-        """Create emission reduction plan with cost-benefit analysis."""
-        try:
-            logger.info(f"Creating reduction plan for {target_reduction_percentage}% reduction")
+        """Greedy selection of measures by reduction per cost until the target is met."""
+        target_reduction = sum(current_emissions.values()) * (target_reduction_percentage / 100)
 
-            await asyncio.sleep(1.5)
+        def num(measure: Dict[str, Any], key: str) -> float:
+            try:
+                return float(measure.get(key, 0) or 0)
+            except (TypeError, ValueError):
+                return 0.0
 
-            target_reduction = sum(current_emissions.values()) * (target_reduction_percentage / 100)
+        sorted_measures = sorted(
+            available_measures,
+            key=lambda m: num(m, "reduction_potential") / max(num(m, "cost"), 1),
+            reverse=True,
+        )
+        recommended: List[Dict[str, Any]] = []
+        total_cost = 0.0
+        total_reduction = 0.0
+        for index, measure in enumerate(sorted_measures):
+            if total_reduction >= target_reduction and target_reduction > 0:
+                break
+            cost = num(measure, "cost")
+            if budget_constraint is not None and total_cost + cost > budget_constraint:
+                continue
+            reduction = num(measure, "reduction_potential")
+            recommended.append({
+                **measure,
+                "name": measure.get("name") or f"measure_{index + 1}",
+                "priority": len(recommended) + 1,
+                "cost_effectiveness": reduction / max(cost, 1),
+            })
+            total_cost += cost
+            total_reduction += reduction
+            if target_reduction <= 0:
+                break
 
-            # Select and prioritize measures
-            recommended_measures = []
-            total_cost = 0
-            total_reduction = 0
-
-            # Sort measures by cost-effectiveness (mock)
-            sorted_measures = sorted(
-                available_measures,
-                key=lambda x: x.get("reduction_potential", 0) / max(x.get("cost", 1), 1),
-                reverse=True
-            )
-
-            for measure in sorted_measures:
-                measure_cost = measure.get("cost", 0)
-                measure_reduction = measure.get("reduction_potential", 0)
-
-                # Check budget constraint
-                if budget_constraint and total_cost + measure_cost > budget_constraint:
-                    continue
-
-                # Check if we've reached the target
-                if total_reduction >= target_reduction:
-                    break
-
-                recommended_measures.append({
-                    **measure,
-                    "priority": len(recommended_measures) + 1,
-                    "cost_effectiveness": measure_reduction / max(measure_cost, 1)
-                })
-
-                total_cost += measure_cost
-                total_reduction += measure_reduction
-
-            # Generate implementation timeline
-            implementation_timeline = []
-            for i, measure in enumerate(recommended_measures[:5]):  # Top 5 measures
-                start_year = i // 2 + 1  # Stagger implementation
-                implementation_timeline.append({
-                    "measure": measure["name"],
-                    "start_year": start_year,
-                    "duration_years": measure.get("duration_years", 2),
-                    "budget_year_1": measure.get("cost", 0) * 0.6,
-                    "budget_year_2": measure.get("cost", 0) * 0.4
-                })
-
-            # Cost-benefit analysis
-            cost_benefit_analysis = {
-                "total_investment": total_cost,
-                "annual_savings": total_reduction * 25,  # Assume $25 per ton CO2
-                "payback_period_years": total_cost / max(total_reduction * 25, 1),
-                "net_present_value": (total_reduction * 25 * time_horizon_years) - total_cost,
-                "roi_percentage": ((total_reduction * 25 * time_horizon_years) / max(total_cost, 1) - 1) * 100
+        timeline = [
+            {
+                "measure": m["name"],
+                "start_year": i // 2 + 1,
+                "duration_years": m.get("duration_years", 2),
+                "budget_year_1": num(m, "cost") * 0.6,
+                "budget_year_2": num(m, "cost") * 0.4,
             }
+            for i, m in enumerate(recommended[:5])
+        ]
 
-            # Monitoring plan
-            monitoring_plan = [
-                {
-                    "metric": "CO2 emissions",
-                    "frequency": "monthly",
-                    "method": "fuel consumption tracking",
-                    "target": f"Reduce by {target_reduction_percentage}% over {time_horizon_years} years"
-                },
-                {
-                    "metric": "Energy efficiency",
-                    "frequency": "quarterly",
-                    "method": "energy audits",
-                    "target": "Improve by 15% annually"
-                },
-                {
-                    "metric": "Cost savings",
-                    "frequency": "quarterly",
-                    "method": "budget analysis",
-                    "target": f"Achieve ROI of {cost_benefit_analysis['roi_percentage']:.1f}%"
-                }
-            ]
+        price_per_unit = 25  # monetary value per unit of reduction (assumed carbon price)
+        annual_savings = total_reduction * price_per_unit
+        cost_benefit = {
+            "total_investment": total_cost,
+            "annual_savings": annual_savings,
+            "payback_period_years": total_cost / annual_savings if annual_savings > 0 else 0.0,
+            "net_present_value": annual_savings * time_horizon_years - total_cost,
+            "roi_percentage": ((annual_savings * time_horizon_years) / total_cost - 1) * 100 if total_cost > 0 else 0.0,
+        }
+        percentage_achieved = 100.0 if target_reduction <= 0 else min(100.0, total_reduction / target_reduction * 100)
 
-            # Risk assessment
-            risk_assessment = {
+        return EmissionReductionResponse(
+            recommended_measures=recommended,
+            projected_reduction={
+                "year_1": round(total_reduction * 0.2, 2),
+                "year_3": round(total_reduction * 0.6, 2),
+                "year_5": round(total_reduction, 2),
+                "percentage_achieved": round(percentage_achieved, 2),
+            },
+            implementation_timeline=timeline,
+            cost_benefit_analysis=cost_benefit,
+            monitoring_plan=[
+                {"metric": "CO2 emissions", "frequency": "monthly", "method": "fuel consumption tracking",
+                 "target": f"Reduce by {target_reduction_percentage}% over {time_horizon_years} years"},
+                {"metric": "Cost savings", "frequency": "quarterly", "method": "budget analysis",
+                 "target": f"Achieve ROI of {cost_benefit['roi_percentage']:.1f}%"},
+            ],
+            risk_assessment={
                 "implementation_risks": [
                     {"risk": "Technology adoption", "probability": "medium", "impact": "medium"},
                     {"risk": "Budget overrun", "probability": "low", "impact": "high"},
-                    {"risk": "Regulatory changes", "probability": "low", "impact": "medium"}
+                    {"risk": "Regulatory changes", "probability": "low", "impact": "medium"},
                 ],
                 "mitigation_strategies": [
                     "Phase implementation to reduce financial risk",
                     "Secure funding commitments before starting",
-                    "Stay updated on regulatory developments"
-                ]
-            }
+                    "Stay updated on regulatory developments",
+                ],
+            },
+        )
 
-            projected_reduction = {
-                "year_1": round(total_reduction * 0.2, 2),
-                "year_3": round(total_reduction * 0.6, 2),
-                "year_5": round(total_reduction * 1.0, 2),
-                "percentage_achieved": min(100, (total_reduction / target_reduction) * 100)
-            }
-
-            return EmissionReductionResponse(
-                recommended_measures=recommended_measures,
-                projected_reduction=projected_reduction,
-                implementation_timeline=implementation_timeline,
-                cost_benefit_analysis=cost_benefit_analysis,
-                monitoring_plan=monitoring_plan,
-                risk_assessment=risk_assessment
-            )
-
-        except Exception as e:
-            logger.error(f"Error creating reduction plan: {str(e)}")
-            raise
-
-    # Additional helper methods for the emission estimator API endpoints
-
-    async def get_benchmarks(
-        self, municipality_size: str, country: str, include_international: bool
-    ) -> Dict[str, Any]:
-        """Get emission benchmarks for comparison."""
-        size_factors = {"small": 0.8, "medium": 1.0, "large": 1.3}
-        base_emission = 5000 * size_factors.get(municipality_size, 1.0)
-
-        benchmarks = {
-            "municipality_size": municipality_size,
-            "country": country,
-            "national_average": base_emission,
-            "best_in_class": base_emission * 0.6,
-            "worst_in_class": base_emission * 1.8,
-            "eu_average": base_emission * 0.9 if country.lower() == "turkey" else base_emission,
-            "targets": {
-                "2030": base_emission * 0.45,
-                "2040": base_emission * 0.25,
-                "2050": base_emission * 0.05
-            }
-        }
-
-        if include_international:
-            benchmarks["international"] = {
-                "nordic_countries": base_emission * 0.4,
-                "oecd_average": base_emission * 1.1,
-                "global_average": base_emission * 1.5
-            }
-
-        return benchmarks
-
-    async def get_emission_factors(
-        self, region: str, fuel_types: List[str] = None
-    ) -> Dict[str, EmissionFactor]:
-        """Get emission factors for the region."""
+    async def get_emission_factors(self, region: str, fuel_types: Optional[List[str]] = None) -> Dict[str, EmissionFactor]:
         factors = {}
-
-        fuel_types = fuel_types or ["DIESEL", "GASOLINE", "ELECTRIC", "HYBRID"]
-
-        for fuel_type in fuel_types:
-            base_factor = self.default_emission_factors.get(fuel_type)
-            if base_factor:
-                # Apply regional adjustments
-                regional_adjustment = 1.0
-                if region.lower() == "turkey":
-                    regional_adjustment = 1.05  # Slightly higher due to grid mix
-
+        for fuel_type in [f.upper() for f in (fuel_types or list(self.default_emission_factors))]:
+            base = self.default_emission_factors.get(fuel_type)
+            if base:
+                adjustment = 1.05 if region.lower() == "turkey" else 1.0
                 factors[fuel_type] = EmissionFactor(
                     fuel_type=fuel_type,
-                    co2_factor=base_factor.co2_factor * regional_adjustment,
-                    nox_factor=base_factor.nox_factor,
-                    pm_factor=base_factor.pm_factor
+                    co2_factor=round(base.co2_factor * adjustment, 4),
+                    nox_factor=base.nox_factor,
+                    pm_factor=base.pm_factor,
+                    lifecycle_factor=base.lifecycle_factor,
                 )
-
         return factors
 
-    async def setup_monitoring(
-        self, vehicles: List[str], monitoring_frequency: str, alert_thresholds: Dict[str, float] = None
-    ) -> Dict[str, Any]:
-        """Setup emission monitoring configuration."""
-        default_thresholds = {
-            "co2_daily": 100.0,  # kg CO2 per day
-            "efficiency_drop": 0.15,  # 15% efficiency drop
-            "maintenance_alert": 0.10  # 10% emission increase
-        }
-
-        thresholds = alert_thresholds or default_thresholds
-
-        return {
-            "monitoring_id": f"monitor_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
-            "vehicles": vehicles,
-            "frequency": monitoring_frequency,
-            "alert_thresholds": thresholds,
-            "metrics_tracked": ["CO2", "NOx", "PM", "fuel_efficiency"],
-            "notification_methods": ["email", "dashboard", "webhook"],
-            "status": "active"
-        }
-
-    async def generate_sustainability_report(
-        self, time_period: Dict[str, str], include_charts: bool, format: str
-    ) -> Dict[str, Any]:
-        """Generate sustainability report."""
-        return {
-            "report_id": f"sustainability_{datetime.now().strftime('%Y%m%d')}",
-            "period": time_period,
-            "format": format,
-            "sections": {
-                "executive_summary": "Overall sustainability performance summary",
-                "emission_trends": "Historical and projected emission trends",
-                "benchmarking": "Comparison with other municipalities",
-                "recommendations": "Specific actions for improvement",
-                "implementation_plan": "Detailed implementation roadmap"
-            },
-            "charts_included": include_charts,
-            "generated_at": datetime.now().isoformat(),
-            "file_size_mb": random.uniform(2.5, 8.0) if format == "pdf" else 0
-        }
-
-    async def predict_emission_trends(
-        self, years_ahead: int, scenarios: List[str]
-    ) -> Dict[str, Any]:
-        """Predict emission trends using time series forecasting."""
-        forecasts = self.registry.forecast_emissions(years_ahead * 365) if self.registry else None
-        predictions: Dict[str, Any] = {}
-
+    async def predict_emission_trends(self, years_ahead: int, scenarios: List[str]) -> Dict[str, Any]:
+        """Scenario projections from the Prophet model (trained on synthetic data) or a -2%/yr baseline."""
+        forecasts = self.registry.forecast_emissions(years_ahead * 365)
+        yearly = None
         if forecasts is not None and not forecasts.empty:
             forecasts = forecasts.copy()
             forecasts["year"] = forecasts["ds"].dt.year
-            yearly_baseline = forecasts.groupby("year").agg({
-                "yhat": "mean",
-                "yhat_lower": "mean",
-                "yhat_upper": "mean"
-            }).reset_index()
-        else:
-            yearly_baseline = None
+            yearly = forecasts.groupby("year")[["yhat", "yhat_lower", "yhat_upper"]].mean()
 
+        adjustments = {"baseline": 1.0, "optimistic": 0.75, "pessimistic": 1.2}
         base_year = datetime.utcnow().year
+        predictions: Dict[str, Any] = {}
+        used_model = False
         for scenario in scenarios:
-            adjustments = {
-                "baseline": 1.0,
-                "optimistic": 0.75,
-                "pessimistic": 1.2
-            }
             factor = adjustments.get(scenario, 1.0)
-            yearly_predictions = []
-
+            rows = []
             for offset in range(1, years_ahead + 1):
                 year = base_year + offset
-                if yearly_baseline is not None and year in set(yearly_baseline["year"]):
-                    row = yearly_baseline[yearly_baseline["year"] == year].iloc[0]
-                    predicted = row["yhat"] * factor
-                    lower = row["yhat_lower"] * factor
-                    upper = row["yhat_upper"] * factor
+                if yearly is not None and year in yearly.index:
+                    row = yearly.loc[year]
+                    used_model = True
+                    predicted, lower, upper = row["yhat"] * factor, row["yhat_lower"] * factor, row["yhat_upper"] * factor
                 else:
-                    baseline = 5000 * (1 - 0.02 * offset)
-                    predicted = baseline * factor
-                    lower = predicted * 0.85
-                    upper = predicted * 1.15
-
-                yearly_predictions.append({
+                    predicted = 5000 * (1 - 0.02 * offset) * factor
+                    lower, upper = predicted * 0.85, predicted * 1.15
+                rows.append({
                     "year": year,
-                    "predicted_emissions": round(predicted, 2),
-                    "confidence_interval": {
-                        "lower": round(lower, 2),
-                        "upper": round(upper, 2)
-                    }
+                    "predicted_emissions": round(float(predicted), 2),
+                    "confidence_interval": {"lower": round(float(lower), 2), "upper": round(float(upper), 2)},
                 })
-
-            baseline_value = yearly_predictions[0]["predicted_emissions"]
             predictions[scenario] = {
                 "scenario_description": f"{scenario.title()} scenario",
-                "predictions": yearly_predictions,
-                "total_reduction_potential": round(baseline_value - yearly_predictions[-1]["predicted_emissions"], 2)
+                "predictions": rows,
+                "total_reduction_potential": round(rows[0]["predicted_emissions"] - rows[-1]["predicted_emissions"], 2) if rows else 0.0,
             }
-
         return {
             "prediction_horizon_years": years_ahead,
             "scenarios": predictions,
-            "methodology": "Prophet time series forecasting with scenario adjustments",
-            "confidence_level": "85%",
-            "last_updated": datetime.now().isoformat()
+            "methodology": (
+                "Prophet forecast with scenario multipliers" if used_model
+                else "Fixed -2% per year baseline with scenario multipliers"
+            ),
+            "data_source": "synthetic data (not municipality measurements)",
+            "last_updated": datetime.now().isoformat(),
         }

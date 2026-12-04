@@ -1,185 +1,143 @@
-import { AIServiceClient } from '@/services/aiClient';
-import axios from 'axios';
+jest.mock('axios', () => {
+  const stub = () => ({
+    get: jest.fn(),
+    post: jest.fn(),
+    interceptors: { request: { use: jest.fn() }, response: { use: jest.fn() } },
+  });
+  const create = jest.fn(stub);
+  return { __esModule: true, default: { create }, create };
+});
 
-// Mock axios
-jest.mock('axios');
+import axios from 'axios';
+import { AIServiceClient, AIServiceUnavailableError, AI_TIMEOUTS, computeFallbackEmissions } from '@/services/aiClient';
+
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
 describe('AI Service Client', () => {
   let aiClient: AIServiceClient;
+  let http: { get: jest.Mock; post: jest.Mock; interceptors: any };
 
   beforeEach(() => {
     jest.clearAllMocks();
-    
-    // Mock axios.create to return a mock instance
-    const mockAxiosInstance = {
+    http = {
       get: jest.fn(),
       post: jest.fn(),
-      interceptors: {
-        request: { use: jest.fn() },
-        response: { use: jest.fn() },
-      },
+      interceptors: { request: { use: jest.fn() }, response: { use: jest.fn() } },
     };
-    
-    mockedAxios.create.mockReturnValue(mockAxiosInstance as any);
+    mockedAxios.create.mockReturnValue(http as any);
     aiClient = new AIServiceClient();
   });
 
-  describe('Health Check', () => {
-    it('should mark service as healthy after successful health check', async () => {
-      const mockAxiosInstance = mockedAxios.create();
-      mockAxiosInstance.get = jest.fn().mockResolvedValue({
-        status: 200,
-        data: { status: 'healthy' }
-      });
+  afterEach(() => aiClient.stopHealthCheckMonitoring());
 
-      await (aiClient as any).performHealthCheck();
-      
-      const status = aiClient.getHealthStatus();
-      expect(status.isHealthy).toBe(true);
-      expect(status.consecutiveFailures).toBe(0);
+  describe('Health check', () => {
+    it('does not start a health timer at construction', () => {
+      expect((aiClient as any).healthTimer).toBeNull();
     });
 
-    it('should mark service as unhealthy after consecutive failures', async () => {
-      const mockAxiosInstance = mockedAxios.create();
-      mockAxiosInstance.get = jest.fn().mockRejectedValue(new Error('Connection failed'));
-
-      // Simulate multiple consecutive failures
-      for (let i = 0; i < 6; i++) {
-        try {
-          await (aiClient as any).performHealthCheck();
-        } catch (error) {
-          // Expected to fail
-        }
-      }
-      
-      const status = aiClient.getHealthStatus();
-      expect(status.isHealthy).toBe(false);
-      expect(status.consecutiveFailures).toBeGreaterThanOrEqual(5);
-    });
-  });
-
-  describe('Fallback Mechanisms', () => {
-    it('should return fallback data for shift generation when service is unhealthy', async () => {
-      // Mark service as unhealthy
-      (aiClient as any).isHealthy = false;
-
-      const testData = {
-        employees: [],
-        constraints: {},
-        period: { start_date: '2023-01-01', end_date: '2023-01-07' }
-      };
-
-      const result = await aiClient.generateShiftPlan(testData);
-      
-      expect(result).toHaveProperty('schedule');
-      expect(result).toHaveProperty('metrics');
-      expect(result.recommendations).toContain('Manual scheduling recommended due to AI service unavailability');
+    it('health failures mark the service unhealthy after 5 failures', async () => {
+      http.get.mockRejectedValue(new Error('down'));
+      for (let i = 0; i < 5; i++) await aiClient.checkHealth();
+      expect(aiClient.getHealthStatus().isHealthy).toBe(false);
+      expect(aiClient.getHealthStatus().healthCheckFailures).toBe(5);
     });
 
-    it('should return fallback data for fuel prediction when service fails', async () => {
-      const mockAxiosInstance = mockedAxios.create();
-      mockAxiosInstance.post = jest.fn().mockRejectedValue(new Error('Service unavailable'));
-
-      const testData = {
-        historical_data: [
-          { fuel_consumed: 50 },
-          { fuel_consumed: 60 },
-          { fuel_consumed: 55 }
-        ],
-        prediction_period: {
-          start_date: '2023-01-01',
-          end_date: '2023-01-03'
-        }
-      };
-
-      const result = await aiClient.predictFuelConsumption(testData);
-      
-      expect(result).toHaveProperty('predicted_consumption');
-      expect(result).toHaveProperty('confidence');
-      expect(result.confidence).toBeLessThan(1); // Fallback should have low confidence
-      expect(result.factors).toContain('Historical average used due to AI service unavailability');
+    it('a successful health check does not reset operation failures', async () => {
+      http.post.mockRejectedValue(new Error('boom'));
+      await aiClient.estimateEmissions({ vehicles: [], time_period: {} });
+      await aiClient.estimateEmissions({ vehicles: [], time_period: {} });
+      http.get.mockResolvedValue({ status: 200 });
+      await aiClient.checkHealth();
+      expect(aiClient.getHealthStatus().consecutiveFailures).toBe(2);
     });
 
-    it('should calculate emissions fallback using standard factors', async () => {
-      (aiClient as any).isHealthy = false;
-
-      const testData = {
-        fuel_consumption: 100 // liters
-      };
-
-      const result = await aiClient.estimateEmissions(testData);
-      
-      expect(result).toHaveProperty('estimated_emissions');
-      expect(result.estimated_emissions).toBe(100 * 2.31); // Standard emission factor
-      expect(result).toHaveProperty('note');
-      expect(result.note).toContain('Standard emission factors used');
-    });
-  });
-
-  describe('Request Handling', () => {
-    it('should make correct API calls when service is healthy', async () => {
-      const mockAxiosInstance = mockedAxios.create();
-      mockAxiosInstance.post = jest.fn().mockResolvedValue({
-        data: { schedule: [], metrics: {} }
-      });
-
-      (aiClient as any).isHealthy = true;
-      (aiClient as any).client = mockAxiosInstance;
-
-      const testData = {
-        employees: [],
-        constraints: {},
-        period: { start_date: '2023-01-01', end_date: '2023-01-07' }
-      };
-
-      await aiClient.generateShiftPlan(testData);
-      
-      expect(mockAxiosInstance.post).toHaveBeenCalledWith('/ai/shifts/generate', testData);
-    });
-
-    it('should handle network timeouts gracefully', async () => {
-      const mockAxiosInstance = mockedAxios.create();
-      const timeoutError = new Error('timeout of 30000ms exceeded');
-      timeoutError.name = 'TimeoutError';
-      
-      mockAxiosInstance.post = jest.fn().mockRejectedValue(timeoutError);
-      (aiClient as any).client = mockAxiosInstance;
-
-      const testData = { fuel_consumption: 100 };
-      const result = await aiClient.estimateEmissions(testData);
-      
-      // Should return fallback data
-      expect(result).toHaveProperty('estimated_emissions');
-      expect(result.note).toContain('Standard emission factors used');
-    });
-  });
-
-  describe('Circuit Breaker', () => {
-    it('should reset health status when explicitly requested', () => {
-      // Mark service as unhealthy
-      (aiClient as any).isHealthy = false;
-      (aiClient as any).consecutiveFailures = 10;
-
+    it('resetHealthStatus clears both counters', () => {
+      (aiClient as any).operationFailures = 10;
+      (aiClient as any).healthCheckFailures = 10;
       aiClient.resetHealthStatus();
-      
       const status = aiClient.getHealthStatus();
       expect(status.isHealthy).toBe(true);
       expect(status.consecutiveFailures).toBe(0);
+      expect(status.healthCheckFailures).toBe(0);
+    });
+  });
+
+  describe('Shift generation (C1)', () => {
+    it('uses a 90s timeout', async () => {
+      http.post.mockResolvedValue({ data: { schedule: [], metrics: {} } });
+      const body = { employees: [], constraints: {}, period: { start_date: '2026-01-05', end_date: '2026-01-11' } };
+      await aiClient.generateShiftPlan(body);
+      expect(http.post).toHaveBeenCalledWith('/ai/shifts/generate', body, { timeout: AI_TIMEOUTS.generateShifts });
+      expect(AI_TIMEOUTS.generateShifts).toBe(90_000);
     });
 
-    it('should track consecutive failures correctly', async () => {
-      const mockAxiosInstance = mockedAxios.create();
-      mockAxiosInstance.post = jest.fn().mockRejectedValue(new Error('Service error'));
-      
-      (aiClient as any).client = mockAxiosInstance;
-      (aiClient as any).isHealthy = true;
+    it('throws AIServiceUnavailableError instead of returning a fallback', async () => {
+      http.post.mockRejectedValue(new Error('timeout of 90000ms exceeded'));
+      await expect(aiClient.generateShiftPlan({})).rejects.toBeInstanceOf(AIServiceUnavailableError);
+      expect(aiClient.getHealthStatus().consecutiveFailures).toBe(1);
+    });
 
-      // Make a failing request
-      await aiClient.generateShiftPlan({});
-      
-      const status = aiClient.getHealthStatus();
-      expect(status.consecutiveFailures).toBeGreaterThan(0);
+    it('fails fast while the circuit is open', async () => {
+      (aiClient as any).operationFailures = 5;
+      (aiClient as any).lastOperationFailureAt = Date.now();
+      await expect(aiClient.generateShiftPlan({})).rejects.toBeInstanceOf(AIServiceUnavailableError);
+      expect(http.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Fallbacks match ai-service schemas', () => {
+    it('fuel prediction fallback has FuelPredictionResponse fields', async () => {
+      http.post.mockRejectedValue(new Error('unavailable'));
+      const result = await aiClient.predictFuelConsumption({
+        vehicle: { id: 'v1' },
+        historical_data: [{ fuel_consumed: 50 }, { fuel_consumed: 60 }, { fuel_consumed: 55 }],
+        prediction_period: { start_date: '2026-01-01', end_date: '2026-01-03' },
+      });
+      expect(Object.keys(result).sort()).toEqual(
+        [
+          'confidence_interval',
+          'consumption_breakdown',
+          'cost_estimation',
+          'efficiency_metrics',
+          'predicted_consumption',
+          'prediction_period',
+          'recommendations',
+          'vehicle_id',
+        ].sort()
+      );
+      expect(result.vehicle_id).toBe('v1');
+      expect(result.predicted_consumption).toBeCloseTo(55 * 2);
+    });
+
+    it('emissions fallback uses per-fuel-type factors and EmissionEstimateResponse fields', async () => {
+      http.post.mockRejectedValue(new Error('unavailable'));
+      const result = await aiClient.estimateEmissions({
+        vehicles: [
+          { vehicle_id: 'd', fuel_type: 'DIESEL', fuel_consumption_data: [{ date: '2026-01', fuel_consumed: 100 }] },
+          { vehicle_id: 'g', fuel_type: 'GASOLINE', fuel_consumption_data: [{ date: '2026-01', fuel_consumed: 100 }] },
+          { vehicle_id: 'e', fuel_type: 'ELECTRIC', fuel_consumption_data: [{ date: '2026-01', fuel_consumed: 100 }] },
+        ],
+        time_period: { start_date: '2026-01-01', end_date: '2026-01-31' },
+      });
+      expect(Object.keys(result).sort()).toEqual(
+        [
+          'benchmarks',
+          'daily_breakdown',
+          'emissions_by_fuel_type',
+          'emissions_by_vehicle',
+          'estimation_period',
+          'reduction_potential',
+          'total_emissions',
+        ].sort()
+      );
+      expect(result.total_emissions.CO2).toBeCloseTo(268 + 231);
+      expect(result.emissions_by_vehicle.d.CO2).toBeCloseTo(268);
+      expect(result.emissions_by_fuel_type.GASOLINE.CO2).toBeCloseTo(231);
+      expect(result.emissions_by_vehicle.e.CO2).toBe(0);
+    });
+
+    it('computeFallbackEmissions handles empty input', () => {
+      expect(computeFallbackEmissions({}).total_emissions).toEqual({ CO2: 0, NOx: 0, PM: 0 });
     });
   });
 });

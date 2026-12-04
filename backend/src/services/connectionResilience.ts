@@ -52,7 +52,7 @@ export abstract class ConnectionManager extends EventEmitter {
   protected isCircuitOpen = false;
   protected lastRecoveryAttempt = 0;
   protected reconnectTimer?: NodeJS.Timeout;
-  protected healthCheckInterval?: NodeJS.Interval;
+  protected healthCheckInterval?: NodeJS.Timeout;
   protected serviceName: string;
 
   constructor(
@@ -134,7 +134,7 @@ export abstract class ConnectionManager extends EventEmitter {
   }
 
   // Connection failure handler
-  private onConnectionFailure(error: Error): void {
+  protected onConnectionFailure(error: Error): void {
     this.failures.push(Date.now());
     this.cleanupOldFailures();
     this.checkCircuitBreaker();
@@ -157,7 +157,7 @@ export abstract class ConnectionManager extends EventEmitter {
   }
 
   // Schedule reconnection with exponential backoff
-  private async scheduleReconnect(): Promise<void> {
+  protected async scheduleReconnect(): Promise<void> {
     this.setState(ConnectionState.RECONNECTING);
     this.retryCount++;
 
@@ -248,7 +248,7 @@ export abstract class ConnectionManager extends EventEmitter {
   }
 
   // State management
-  private setState(newState: ConnectionState): void {
+  protected setState(newState: ConnectionState): void {
     const oldState = this.state;
     this.state = newState;
 
@@ -520,7 +520,7 @@ export class ConnectionManagerFactory {
 // Monitoring and alerting
 export class ConnectionMonitor extends EventEmitter {
   private managers: ConnectionManager[] = [];
-  private monitoringInterval?: NodeJS.Interval;
+  private monitoringInterval?: NodeJS.Timeout;
 
   constructor() {
     super();

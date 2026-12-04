@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const Redis = require('ioredis');
 require('dotenv').config();
 
-const redis = new Redis(process.env.REDIS_URL || "redis://redis:6379");
+const redis = new Redis(process.env.REDIS_URL || "redis://localhost:6379");
 
 async function createAPIKey(options = {}) {
   const {

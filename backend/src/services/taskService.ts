@@ -247,12 +247,10 @@ export const updateTask = async (
       throw createAppError('You cannot assign tasks to yourself', 400);
     }
 
-    // Update assignees (delete old, create new)
-    await prisma.taskAssignee.deleteMany({
-      where: { taskId },
-    });
-
+    // Replace assignees atomically with the task update (nested deleteMany + create
+    // run in the same implicit transaction as the update)
     updateData.assignees = {
+      deleteMany: {},
       create: input.assigneeIds.map((userId) => ({
         userId,
       })),
@@ -395,16 +393,11 @@ export const updateTaskStatus = async (
     updatedAt: new Date(),
   };
 
+  // DONE is terminal (see validTransitions), so there is no "leaving DONE" case to handle
   if (input.status === TaskStatus.DONE) {
     updateData.completedAt = new Date();
     if (input.completionNote) {
       updateData.completionNote = input.completionNote;
-    }
-  } else {
-    // Clear completion note if status is changed from DONE
-    if (task.status === TaskStatus.DONE) {
-      updateData.completionNote = null;
-      updateData.completedAt = null;
     }
   }
 

@@ -17,11 +17,57 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import * as csv from 'csv-parser';
 import bcrypt from 'bcryptjs';
 import { PrismaClient, UserRole, VehicleType, FuelType } from '@prisma/client';
 
 const prisma = new PrismaClient();
+
+/**
+ * Minimal CSV reader (no external dependency): first line is the header, fields are
+ * comma-separated, double-quoted fields may contain commas and "" escapes. Values are trimmed.
+ */
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      fields.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current.trim());
+  return fields;
+}
+
+function readCsv<T>(filePath: string): T[] {
+  const content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  const lines = content.split(/\r?\n/).filter(l => l.trim().length > 0);
+  if (lines.length === 0) return [];
+  const headers = parseCsvLine(lines[0]);
+  return lines.slice(1).map(line => {
+    const values = parseCsvLine(line);
+    const row: Record<string, string> = {};
+    headers.forEach((h, i) => {
+      row[h] = values[i] ?? '';
+    });
+    return row as unknown as T;
+  });
+}
 
 interface EmployeeRow {
   email: string;
@@ -53,15 +99,7 @@ async function importEmployees(filePath: string): Promise<void> {
     throw new Error(`File not found: ${filePath}`);
   }
 
-  const employees: EmployeeRow[] = [];
-
-  await new Promise<void>((resolve, reject) => {
-    fs.createReadStream(filePath)
-      .pipe(csv())
-      .on('data', (row: EmployeeRow) => employees.push(row))
-      .on('end', () => resolve())
-      .on('error', (err) => reject(err));
-  });
+  const employees = readCsv<EmployeeRow>(filePath);
 
   console.log(`Found ${employees.length} employees to import\n`);
 
@@ -164,15 +202,7 @@ async function importVehicles(filePath: string): Promise<void> {
     throw new Error(`File not found: ${filePath}`);
   }
 
-  const vehicles: VehicleRow[] = [];
-
-  await new Promise<void>((resolve, reject) => {
-    fs.createReadStream(filePath)
-      .pipe(csv())
-      .on('data', (row: VehicleRow) => vehicles.push(row))
-      .on('end', () => resolve())
-      .on('error', (err) => reject(err));
-  });
+  const vehicles = readCsv<VehicleRow>(filePath);
 
   console.log(`Found ${vehicles.length} vehicles to import\n`);
 

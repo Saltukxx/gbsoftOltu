@@ -7,9 +7,34 @@ import {
   MQTTConnectionManager, 
   ConnectionManagerFactory, 
   ConnectionMonitor,
-  ConnectionState 
 } from './connectionResilience';
 import prisma from '@/db';
+import { TelemetryEventType, TelemetrySeverity, Prisma } from '@prisma/client';
+
+/**
+ * Accepted MQTT topics (contract C7):
+ *   vehicles/<vehicleId>/telemetry
+ *   vehicles/<vehicleId>/alerts
+ *   vehicles/<vehicleId>/status
+ * plus system/<serviceId>/heartbeat for infrastructure monitoring.
+ */
+const VEHICLE_MESSAGE_TYPES = ['telemetry', 'alerts', 'status'] as const;
+
+/**
+ * Fuel level severity rule (shared with REST telemetry ingestion):
+ *   < 10%  -> CRITICAL
+ *   < 20%  -> HIGH
+ *   < 50%  -> MEDIUM
+ *   else   -> LOW
+ */
+export const getFuelSeverity = (fuelLevel: number): TelemetrySeverity => {
+  if (fuelLevel < 10) return TelemetrySeverity.CRITICAL;
+  if (fuelLevel < 20) return TelemetrySeverity.HIGH;
+  if (fuelLevel < 50) return TelemetrySeverity.MEDIUM;
+  return TelemetrySeverity.LOW;
+};
+
+const SPEED_LIMIT_KMH = 80;
 
 let mqttConnectionManager: MQTTConnectionManager;
 let connectionMonitor: ConnectionMonitor;
@@ -24,6 +49,7 @@ class MQTTInputValidator {
     
     // Remove potentially dangerous characters
     const sanitized = input
+      // eslint-disable-next-line no-control-regex
       .replace(/[\x00-\x1f\x7f-\x9f]/g, '') // Remove control characters
       .replace(/[<>'"&]/g, '') // Remove HTML/XML characters
       .trim()
@@ -55,7 +81,7 @@ class MQTTInputValidator {
     // Check for potentially malicious patterns
     const maliciousPatterns = [
       /\.\./,          // Directory traversal
-      /[\/\\]/,        // Path separators
+      /[/\\]/,        // Path separators
       /\$\{/,          // Template injection
       /<script/i,      // Script injection
       /javascript:/i,  // JavaScript protocol
@@ -151,26 +177,6 @@ class MQTTInputValidator {
     });
     
     return payload;
-  }
-  
-  static validateTopicStructure(topic: string): { vehicleId: string; messageType: string } {
-    const parts = topic.split('/');
-    
-    // Expected format: vehicles/{vehicleId}/telemetry/{messageType}
-    if (parts.length !== 4 || parts[0] !== 'vehicles' || parts[2] !== 'telemetry') {
-      throw new Error('Invalid topic structure');
-    }
-    
-    const vehicleId = this.validateVehicleId(parts[1]);
-    const messageType = this.sanitizeString(parts[3], 50);
-    
-    // Validate message type against allowed types
-    const allowedTypes = ['gps', 'fuel', 'engine', 'maintenance', 'status', 'alert'];
-    if (!allowedTypes.includes(messageType.toLowerCase())) {
-      throw new Error(`Message type "${messageType}" is not allowed`);
-    }
-    
-    return { vehicleId, messageType: messageType.toLowerCase() };
   }
 }
 
@@ -302,11 +308,10 @@ const subscribeToTopics = (client: mqtt.MqttClient) => {
     'vehicles/+/alerts',        // vehicles/{vehicleId}/alerts
     'vehicles/+/status',        // vehicles/{vehicleId}/status
     'system/+/heartbeat',       // system/{serviceId}/heartbeat
-    'admin/commands',           // admin commands
   ];
 
   const subscribeOptions = {
-    qos: 1 as mqtt.QoS,
+    qos: 1 as const,
     nl: false,
     rap: false,
     rh: 0
@@ -333,7 +338,7 @@ const publishOnlineStatus = (client: mqtt.MqttClient, clientId: string) => {
     timestamp: new Date().toISOString(),
     clientId,
     version: process.env.npm_package_version || '1.0.0',
-    capabilities: ['telemetry', 'alerts', 'status', 'commands']
+    capabilities: ['telemetry', 'alerts', 'status']
   };
 
   client.publish('system/backend/status', JSON.stringify(statusMessage), {
@@ -355,56 +360,30 @@ const handleMQTTMessage = async (io: Server, topic: string, message: Buffer) => 
   try {
     const payload = JSON.parse(message.toString());
     
-    // Enhanced topic structure validation for vehicle telemetry messages
-    if (topic.startsWith('vehicles/') && topic.includes('/telemetry/')) {
-      try {
-        const { vehicleId, messageType } = MQTTInputValidator.validateTopicStructure(topic);
-        await handleVehicleMessage(io, vehicleId, messageType, payload);
-        return;
-      } catch (topicError: any) {
-        await securityAudit.logSecurityEvent({
-          type: SecurityEventType.MQTT_UNAUTHORIZED_ACCESS,
-          severity: SecurityEventSeverity.MEDIUM,
-          details: {
-            reason: 'Invalid topic structure',
-            topic,
-            error: topicError.message
-          }
-        });
-        logger.warn('Invalid vehicle telemetry topic structure', { topic, error: topicError.message });
-        return;
-      }
-    }
-    
-    // Fallback to basic topic parsing for other message types
     const topicParts = topic.split('/');
-    
-    // Validate topic structure
-    if (topicParts.length < 3) {
+
+    // Accept exactly <domain>/<identifier>/<messageType>
+    if (topicParts.length !== 3) {
       logger.warn(`Invalid topic structure: ${topic}`);
       return;
     }
 
     const [domain, identifier, messageType] = topicParts;
-    
+
     logger.debug(`MQTT message received: ${topic}`, {
       domain,
       identifier,
       messageType,
       payloadSize: message.length,
-      timestamp: payload.timestamp
+      timestamp: payload?.timestamp
     });
 
     switch (domain) {
       case 'vehicles':
-        // For non-telemetry vehicle messages, use basic validation
         await handleVehicleMessage(io, identifier, messageType, payload);
         break;
       case 'system':
         await handleSystemMessage(identifier, messageType, payload);
-        break;
-      case 'admin':
-        await handleAdminMessage(messageType, payload);
         break;
       default:
         logger.warn(`Unknown message domain: ${domain}`);
@@ -460,10 +439,9 @@ const handleVehicleMessage = async (io: Server, vehicleId: string, messageType: 
     }
 
     // Validate message type against allowed types
-    const allowedMessageTypes = ['telemetry', 'alerts', 'status'];
     const sanitizedMessageType = MQTTInputValidator.sanitizeString(messageType, 20);
     
-    if (!allowedMessageTypes.includes(sanitizedMessageType.toLowerCase())) {
+    if (!(VEHICLE_MESSAGE_TYPES as readonly string[]).includes(sanitizedMessageType.toLowerCase())) {
       await securityAudit.logSecurityEvent({
         type: SecurityEventType.MQTT_UNAUTHORIZED_ACCESS,
         severity: SecurityEventSeverity.MEDIUM,
@@ -521,12 +499,6 @@ const handleSystemMessage = async (serviceId: string, messageType: string, paylo
     default:
       logger.debug(`System message: ${serviceId}/${messageType}`, payload);
   }
-};
-
-// Admin message handler
-const handleAdminMessage = async (messageType: string, payload: any) => {
-  logger.info(`Admin command received: ${messageType}`, payload);
-  // Implement admin command handling
 };
 
 // Vehicle cache for performance
@@ -623,7 +595,7 @@ export const getMQTTHealthStatus = () => {
 };
 
 async function handleTelemetryMessage(io: Server, vehicleId: string, payload: any) {
-  const { gps, speed, fuelLevel, engineHours, timestamp } = payload;
+  const { gps, speed, fuelLevel, timestamp } = payload;
 
   if (!gps) {
     logger.warn('Missing GPS data in telemetry message', { vehicleId });
@@ -669,25 +641,28 @@ async function handleTelemetryMessage(io: Server, vehicleId: string, payload: an
     });
 
     // Process telemetry events using validated values
-    const events = [];
+    const events: Prisma.TelemetryEventCreateManyInput[] = [];
 
     if (validatedFuelLevel !== null) {
+      const fuelSeverity = getFuelSeverity(validatedFuelLevel);
       events.push({
         vehicleId,
-        type: 'FUEL_LEVEL',
+        type: TelemetryEventType.FUEL_LEVEL,
         data: { fuelLevel: validatedFuelLevel },
-        severity: validatedFuelLevel < 20 ? 'HIGH' : validatedFuelLevel < 50 ? 'MEDIUM' : 'LOW',
-        message: validatedFuelLevel < 20 ? `Low fuel: ${validatedFuelLevel}%` : null,
+        severity: fuelSeverity,
+        message: fuelSeverity === TelemetrySeverity.CRITICAL || fuelSeverity === TelemetrySeverity.HIGH
+          ? `Low fuel: ${validatedFuelLevel}%`
+          : null,
       });
     }
 
-    if (validatedSpeed !== null && validatedSpeed > 80) {
+    if (validatedSpeed !== null && validatedSpeed > SPEED_LIMIT_KMH) {
       events.push({
         vehicleId,
-        type: 'SPEED_VIOLATION',
-        data: { speed: validatedSpeed, limit: 80 },
-        severity: 'HIGH',
-        message: `Speed violation: ${validatedSpeed} km/h (limit: 80 km/h)`,
+        type: TelemetryEventType.SPEED_VIOLATION,
+        data: { speed: validatedSpeed, limit: SPEED_LIMIT_KMH },
+        severity: TelemetrySeverity.HIGH,
+        message: `Speed violation: ${validatedSpeed} km/h (limit: ${SPEED_LIMIT_KMH} km/h)`,
       });
     }
 
@@ -715,26 +690,45 @@ async function handleTelemetryMessage(io: Server, vehicleId: string, payload: an
 async function handleAlertMessage(io: Server, vehicleId: string, payload: any) {
   const { type, severity, message, data } = payload;
 
+  // Validate enums before writing to the database
+  const normalizedType = typeof type === 'string' ? type.toUpperCase() : TelemetryEventType.MAINTENANCE_ALERT;
+  const normalizedSeverity = typeof severity === 'string' ? severity.toUpperCase() : TelemetrySeverity.MEDIUM;
+
+  if (!(Object.values(TelemetryEventType) as string[]).includes(normalizedType)) {
+    logger.warn(`Rejected alert with invalid type for vehicle ${vehicleId}`, { type });
+    return;
+  }
+  if (!(Object.values(TelemetrySeverity) as string[]).includes(normalizedSeverity)) {
+    logger.warn(`Rejected alert with invalid severity for vehicle ${vehicleId}`, { severity });
+    return;
+  }
+
+  const alertType = normalizedType as TelemetryEventType;
+  const alertSeverity = normalizedSeverity as TelemetrySeverity;
+  const alertMessage = typeof message === 'string' && message.trim()
+    ? MQTTInputValidator.sanitizeString(message, 500)
+    : 'Vehicle alert received';
+
   try {
     const event = await prisma.telemetryEvent.create({
       data: {
         vehicleId,
-        type: type || 'MAINTENANCE_ALERT',
-        data: data || payload,
-        severity: severity || 'MEDIUM',
-        message: message || 'Vehicle alert received',
+        type: alertType,
+        data: data && typeof data === 'object' ? data : payload,
+        severity: alertSeverity,
+        message: alertMessage,
       },
     });
 
     // Broadcast alert if it's high priority
-    if (severity === 'HIGH' || severity === 'CRITICAL') {
+    if (alertSeverity === TelemetrySeverity.HIGH || alertSeverity === TelemetrySeverity.CRITICAL) {
       broadcastTelemetryAlert(io, vehicleId, event);
     }
 
     logger.info(`Alert processed for vehicle ${vehicleId}`, {
       eventId: event.id,
-      type,
-      severity,
+      type: alertType,
+      severity: alertSeverity,
     });
   } catch (error) {
     logger.error(`Error storing alert for vehicle ${vehicleId}:`, error);
@@ -742,7 +736,7 @@ async function handleAlertMessage(io: Server, vehicleId: string, payload: any) {
 }
 
 async function handleStatusMessage(io: Server, vehicleId: string, payload: any) {
-  const { status, engineStatus, timestamp } = payload;
+  const { engineStatus, timestamp } = payload;
 
   try {
     // Store engine status changes
@@ -750,9 +744,9 @@ async function handleStatusMessage(io: Server, vehicleId: string, payload: any) 
       await prisma.telemetryEvent.create({
         data: {
           vehicleId,
-          type: engineStatus === 'started' ? 'ENGINE_START' : 'ENGINE_STOP',
-          data: { status: engineStatus },
-          severity: 'LOW',
+          type: engineStatus === 'started' ? TelemetryEventType.ENGINE_START : TelemetryEventType.ENGINE_STOP,
+          data: { status: String(engineStatus) },
+          severity: TelemetrySeverity.LOW,
           message: `Engine ${engineStatus}`,
           timestamp: timestamp ? new Date(timestamp) : new Date(),
         },

@@ -1,12 +1,15 @@
-version: "3.3"
-
 services:
   n8n:
     image: n8nio/n8n
     ports:
-      - "5678:5678"
+      # Local-only by default; expose deliberately if needed
+      - "127.0.0.1:5678:5678"
     environment:
       - TZ=Europe/Istanbul
-      - N8N_BASIC_AUTH_ACTIVE=false
+      # Basic auth (used by n8n < 1.0; n8n >= 1.0 additionally requires creating
+      # the owner account on first start). Set real values in an .env file.
+      - N8N_BASIC_AUTH_ACTIVE=true
+      - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER:?N8N_BASIC_AUTH_USER must be set}
+      - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD:?N8N_BASIC_AUTH_PASSWORD must be set}
     volumes:
       - ./n8n:/home/node/.n8n

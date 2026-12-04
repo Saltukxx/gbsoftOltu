@@ -1,9 +1,11 @@
-import express from 'express';
+import express, { Response } from 'express';
 import { body, query, param, validationResult } from 'express-validator';
-import { TelemetryEventType, VehicleType, FuelType } from '@prisma/client';
+import { Prisma, TelemetryEventType, TelemetrySeverity, VehicleType, FuelType } from '@prisma/client';
 import { asyncHandler, createAppError } from '@/middleware/errorHandler';
 import { requireOperatorOrAbove, requirePresident, AuthenticatedRequest } from '@/middleware/auth';
 import { apiKeyAuth, requireScope } from '@/middleware/apiKeyAuth';
+import { broadcastTelemetryAlert, broadcastVehicleLocation } from '@/services/websocket';
+import { getFuelSeverity } from '@/services/mqtt';
 import { sanitizeInput } from '@/middleware/sanitization';
 import { securityAudit, SecurityEventType, SecurityEventSeverity } from '@/services/securityAudit';
 import { logger } from '@/services/logger';
@@ -11,13 +13,30 @@ import { aiClient } from '@/services/aiClient';
 import { io } from '@/app';
 import prisma from '@/db';
 
-const router = express.Router();
+const router: express.Router = express.Router();
+
+/**
+ * C7: telemetry ingestion router, API-key auth only (scope telemetry:write).
+ * app.ts mounts it on /api/vehicles BEFORE the JWT-protected default router.
+ */
+export const telemetryRouter: express.Router = express.Router();
+
+// All JWT-protected vehicle endpoints require OPERATOR or above (writes additionally PRESIDENT)
+router.use(requireOperatorOrAbove);
+
+/** Fuel severity: shared rule with MQTT ingestion (<10 CRITICAL, <20 HIGH, <50 MEDIUM, else LOW). */
+export const fuelSeverity = getFuelSeverity;
+
+const fuelLevelOf = (data: Prisma.JsonValue): number | null => {
+  const v = (data as any)?.fuelLevel;
+  return typeof v === 'number' ? v : null;
+};
 
 // Get all vehicles with latest telemetry and pagination
 router.get('/', [
   query('limit').optional().isInt({ min: 1, max: 100 }).withMessage('Limit must be between 1 and 100'),
   query('offset').optional().isInt({ min: 0 }).withMessage('Offset must be non-negative'),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({
@@ -29,7 +48,7 @@ router.get('/', [
   const limit = parseInt(req.query.limit as string) || 50;
   const offset = parseInt(req.query.offset as string) || 0;
 
-  const where = { isActive: true };
+  const where = { isActive: true, deletedAt: null };
 
   const [vehicles, total] = await Promise.all([
     prisma.vehicle.findMany({
@@ -76,7 +95,7 @@ router.get('/', [
       // Extract fuel level from telemetry event data if available
       const lastTelemetry = lastTelemetryEvent ? {
         vehicleId: vehicle.id,
-        fuelLevel: (lastTelemetryEvent.data as any)?.fuelLevel || null,
+        fuelLevel: fuelLevelOf(lastTelemetryEvent.data),
         timestamp: lastTelemetryEvent.timestamp,
       } : null;
 
@@ -111,7 +130,7 @@ router.get('/', [
 router.get('/locations', [
   query('hours').optional().isInt({ min: 1, max: 168 }), // max 1 week
   query('vehicleId').optional().isUUID(),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ 
@@ -128,7 +147,7 @@ router.get('/locations', [
 
   const whereClause: any = {
     recordedAt: { gte: startTime },
-    vehicle: { isActive: true },
+    vehicle: { isActive: true, deletedAt: null },
   };
 
   if (vehicleId) {
@@ -175,7 +194,11 @@ router.get('/locations', [
 router.get('/live', [
   query('vehicleId').optional().isUUID(),
   query('range').optional().matches(/^\d+[hd]$/), // e.g., "24h", "7d"
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ success: false, errors: errors.array() });
+  }
   const { vehicleId, range } = req.query;
 
   let timeRangeHours = 24; // default 24 hours
@@ -190,16 +213,15 @@ router.get('/live', [
   const startTime = new Date();
   startTime.setHours(startTime.getHours() - timeRangeHours);
 
-  const whereClause: any = {
+  const whereClause: Prisma.VehicleLocationWhereInput = {
     recordedAt: { gte: startTime },
+    vehicle: { deletedAt: null },
+    ...(vehicleId ? { vehicleId: vehicleId as string } : {}),
   };
-
-  if (vehicleId) {
-    whereClause.vehicleId = vehicleId;
-  }
 
   const locations = await prisma.vehicleLocation.findMany({
     where: whereClause,
+    take: 2000,
     include: {
       vehicle: {
         select: {
@@ -222,7 +244,7 @@ router.get('/live', [
   const telemetryEvents = await prisma.telemetryEvent.findMany({
     where: {
       timestamp: { gte: startTime },
-      ...(vehicleId && { vehicleId }),
+      ...(vehicleId ? { vehicleId: vehicleId as string } : {}),
     },
     orderBy: { timestamp: 'desc' },
     take: 100,
@@ -246,11 +268,15 @@ router.get('/live', [
 // NOTE: Must come after /locations and /live routes to avoid route conflicts
 router.get('/:id', [
   param('id').isUUID(),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ success: false, errors: errors.array() });
+  }
   const { id } = req.params;
 
-  const vehicle = await prisma.vehicle.findUnique({
-    where: { id, isActive: true },
+  const vehicle = await prisma.vehicle.findFirst({
+    where: { id, isActive: true, deletedAt: null },
     include: {
       assignedOperator: {
         include: {
@@ -282,7 +308,7 @@ router.get('/:id', [
   
   const lastTelemetry = lastTelemetryEvent ? {
     vehicleId: vehicle.id,
-    fuelLevel: (lastTelemetryEvent.data as any)?.fuelLevel || null,
+    fuelLevel: fuelLevelOf(lastTelemetryEvent.data),
     timestamp: lastTelemetryEvent.timestamp,
   } : null;
 
@@ -306,24 +332,28 @@ router.get('/:id', [
   });
 }));
 
-// Post telemetry data (from IoT devices) - Requires API key authentication
-router.post('/telemetry', apiKeyAuth, requireScope('telemetry:write'), [
+// Post telemetry data (from IoT devices) - API key authentication only (C7)
+telemetryRouter.post('/telemetry', apiKeyAuth, requireScope('telemetry:write'), [
   body('vehicleId').isUUID(),
   body('gps.lat').isFloat({ min: -90, max: 90 }),
   body('gps.lng').isFloat({ min: -180, max: 180 }),
+  body('gps.heading').optional().isFloat({ min: 0, max: 360 }),
+  body('gps.altitude').optional().isFloat(),
   body('speed').optional().isFloat({ min: 0, max: 300 }).withMessage('Speed must be between 0 and 300 km/h'),
   body('fuelLevel').optional().isFloat({ min: 0, max: 100 }).withMessage('Fuel level must be between 0 and 100%'),
   body('engineHours').optional().isFloat({ min: 0 }).withMessage('Engine hours must be positive'),
-  body('alerts').optional().isArray(),
-], asyncHandler(async (req: any, res) => {
+  body('alerts').optional().isArray({ max: 50 }),
+], asyncHandler(async (req: any, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    return res.status(400).json({ errors: errors.array() });
+    return res.status(400).json({ success: false, errors: errors.array() });
   }
 
-  const { vehicleId, gps, speed, fuelLevel, engineHours, alerts } = req.body;
+  const { vehicleId, gps, alerts } = req.body;
+  const speed: number | undefined = req.body.speed !== undefined ? Number(req.body.speed) : undefined;
+  const fuelLevel: number | undefined = req.body.fuelLevel !== undefined ? Number(req.body.fuelLevel) : undefined;
+  const engineHours: number | undefined = req.body.engineHours !== undefined ? Number(req.body.engineHours) : undefined;
 
-  // Verify vehicle exists
   const vehicle = await prisma.vehicle.findUnique({
     where: { id: vehicleId },
     include: {
@@ -337,7 +367,7 @@ router.post('/telemetry', apiKeyAuth, requireScope('telemetry:write'), [
     }
   });
 
-  if (!vehicle) {
+  if (!vehicle || vehicle.deletedAt) {
     await securityAudit.logSecurityEvent({
       type: SecurityEventType.UNAUTHORIZED_API_ACCESS,
       severity: SecurityEventSeverity.MEDIUM,
@@ -365,60 +395,53 @@ router.post('/telemetry', apiKeyAuth, requireScope('telemetry:write'), [
     throw createAppError('Vehicle is not active', 403);
   }
 
-  // Store location with additional data
   const location = await prisma.vehicleLocation.create({
     data: {
       vehicleId,
-      latitude: gps.lat,
-      longitude: gps.lng,
-      speed: speed || null,
-      heading: gps.heading || null,
-      altitude: gps.altitude || null,
+      latitude: Number(gps.lat),
+      longitude: Number(gps.lng),
+      speed: speed ?? null,
+      heading: gps.heading !== undefined ? Number(gps.heading) : null,
+      altitude: gps.altitude !== undefined ? Number(gps.altitude) : null,
       recordedAt: new Date(),
     },
   });
 
-  // Broadcast real-time location update via WebSocket
-  io.to(`vehicle:${vehicleId}`).emit('vehicle:location', {
-    type: 'location_update',
-    vehicleId,
-    data: {
-      id: location.id,
-      latitude: location.latitude,
-      longitude: location.longitude,
-      speed: location.speed,
-      heading: location.heading,
-      recordedAt: location.recordedAt,
-      vehicle: {
-        plateNumber: vehicle.plateNumber,
-        type: vehicle.type,
-        assignedOperator: vehicle.assignedOperator
-      }
-    },
-    timestamp: new Date().toISOString()
+  broadcastVehicleLocation(io, vehicleId, {
+    id: location.id,
+    latitude: location.latitude,
+    longitude: location.longitude,
+    speed: location.speed,
+    heading: location.heading,
+    recordedAt: location.recordedAt,
+    vehicle: {
+      plateNumber: vehicle.plateNumber,
+      type: vehicle.type,
+      assignedOperator: vehicle.assignedOperator
+    }
   });
 
-  // Process telemetry events
-  const events = [];
-  const criticalAlerts = [];
-  
+  const events: Prisma.TelemetryEventCreateManyInput[] = [];
+  const criticalAlerts: Array<{ type: string; vehicleId: string; plateNumber: string; message: string; data: unknown }> = [];
+
   if (fuelLevel !== undefined) {
-    const severity = fuelLevel < 20 ? 'CRITICAL' : fuelLevel < 50 ? 'HIGH' : 'LOW';
+    const severity = fuelSeverity(fuelLevel);
+    const low = severity === TelemetrySeverity.HIGH || severity === TelemetrySeverity.CRITICAL;
     events.push({
       vehicleId,
       type: TelemetryEventType.FUEL_LEVEL,
-      data: { fuelLevel, threshold: fuelLevel < 20 ? 20 : 50 },
+      data: { fuelLevel, ...(engineHours !== undefined ? { engineHours } : {}) },
       severity,
-      message: fuelLevel < 20 ? `Critical fuel level: ${fuelLevel}%` : null,
+      message: low ? `${severity === TelemetrySeverity.CRITICAL ? 'Critical' : 'Low'} fuel level: ${fuelLevel}%` : null,
     });
 
-    if (severity === 'CRITICAL') {
+    if (low) {
       criticalAlerts.push({
-        type: 'FUEL_CRITICAL',
+        type: severity === TelemetrySeverity.CRITICAL ? 'FUEL_CRITICAL' : 'FUEL_LOW',
         vehicleId,
         plateNumber: vehicle.plateNumber,
-        message: `Critical fuel level: ${fuelLevel}%`,
-        data: { fuelLevel }
+        message: `${severity === TelemetrySeverity.CRITICAL ? 'Critical' : 'Low'} fuel level: ${fuelLevel}%`,
+        data: { fuelLevel, severity },
       });
     }
   }
@@ -427,8 +450,8 @@ router.post('/telemetry', apiKeyAuth, requireScope('telemetry:write'), [
     events.push({
       vehicleId,
       type: TelemetryEventType.SPEED_VIOLATION,
-      data: { speed, limit: 80, operator: vehicle.assignedOperator?.user?.firstName },
-      severity: 'HIGH',
+      data: { speed, limit: 80, operator: vehicle.assignedOperator?.user?.firstName ?? null },
+      severity: TelemetrySeverity.HIGH,
       message: `Speed violation: ${speed} km/h (limit: 80 km/h)`,
     });
 
@@ -441,59 +464,49 @@ router.post('/telemetry', apiKeyAuth, requireScope('telemetry:write'), [
     });
   }
 
-  if (alerts && alerts.length > 0) {
+  if (Array.isArray(alerts)) {
     for (const alert of alerts) {
+      const priority = String(alert?.priority || 'MEDIUM').toUpperCase();
+      const severity = (Object.values(TelemetrySeverity) as string[]).includes(priority)
+        ? (priority as TelemetrySeverity)
+        : TelemetrySeverity.MEDIUM;
+      const message = typeof alert?.message === 'string' ? alert.message.slice(0, 500) : null;
       events.push({
         vehicleId,
         type: TelemetryEventType.MAINTENANCE_ALERT,
-        data: alert,
-        severity: alert.priority || 'MEDIUM',
-        message: alert.message,
+        data: (alert ?? {}) as Prisma.InputJsonValue,
+        severity,
+        message,
       });
 
-      if (alert.priority === 'HIGH' || alert.priority === 'CRITICAL') {
+      if (severity === TelemetrySeverity.HIGH || severity === TelemetrySeverity.CRITICAL) {
         criticalAlerts.push({
           type: 'MAINTENANCE_ALERT',
           vehicleId,
           plateNumber: vehicle.plateNumber,
-          message: alert.message,
+          message: message || 'Maintenance alert',
           data: alert
         });
       }
     }
   }
 
-  // Store telemetry events in database
   if (events.length > 0) {
-    await prisma.telemetryEvent.createMany({
-      data: events,
-    });
+    await prisma.telemetryEvent.createMany({ data: events });
   }
 
-  // Broadcast critical alerts to admins and supervisors
-  if (criticalAlerts.length > 0) {
-    for (const alert of criticalAlerts) {
-      io.to('role:admin').to('role:supervisor').emit('telemetry:alert', {
-        type: 'telemetry_alert',
-        vehicleId: alert.vehicleId,
-        data: alert,
-        timestamp: new Date().toISOString()
-      });
-    }
+  // C6: telemetry:alert goes to supervisor/admin/president role rooms and vehicle subscribers
+  for (const alert of criticalAlerts) {
+    broadcastTelemetryAlert(io, alert.vehicleId, alert);
   }
 
-  // Log telemetry reception
   logger.info(`Telemetry received for vehicle ${vehicle.plateNumber}`, {
     vehicleId,
-    plateNumber: vehicle.plateNumber,
-    location: { lat: gps.lat, lng: gps.lng },
     speed,
     fuelLevel,
     eventsCreated: events.length,
     criticalAlerts: criticalAlerts.length,
     apiKeyId: req.apiKey?.id,
-    apiKeyName: req.apiKey?.name,
-    timestamp: new Date().toISOString()
   });
 
   res.json({
@@ -515,7 +528,11 @@ router.post('/telemetry', apiKeyAuth, requireScope('telemetry:write'), [
 router.get('/:id/routes', [
   param('id').isUUID(),
   query('limit').optional().isInt({ min: 1, max: 100 }),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ success: false, errors: errors.array() });
+  }
   const { id } = req.params;
   const limit = parseInt(req.query.limit as string) || 10;
 
@@ -535,7 +552,11 @@ router.get('/:id/routes', [
 router.get('/:id/fuel-reports', [
   param('id').isUUID(),
   query('period').optional().matches(/^\d{4}-\d{2}$/), // YYYY-MM format
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ success: false, errors: errors.array() });
+  }
   const { id } = req.params;
   const { period } = req.query;
 
@@ -555,48 +576,29 @@ router.get('/:id/fuel-reports', [
   });
 }));
 
-// Predict fuel consumption using AI
+// Predict fuel consumption using AI (request mirrors ai-service/schemas/fuel.py)
 router.post('/:id/fuel-prediction', [
   param('id').isUUID(),
   body('prediction_period.start_date').isISO8601(),
   body('prediction_period.end_date').isISO8601(),
   body('planned_routes').optional().isArray(),
   body('external_factors').optional().isObject(),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const errors = validationResult(req);
+  if (!errors.isEmpty()) {
+    return res.status(400).json({ success: false, errors: errors.array() });
+  }
   const { id } = req.params;
   const { prediction_period, planned_routes, external_factors } = req.body;
 
-  // Get vehicle details
-  const vehicle = await prisma.vehicle.findUnique({
-    where: { id },
-    include: {
-      assignedOperator: {
-        include: {
-          user: {
-            select: { firstName: true, lastName: true }
-          }
-        }
-      }
-    }
-  });
-
+  const vehicle = await prisma.vehicle.findFirst({ where: { id, deletedAt: null } });
   if (!vehicle) {
     throw createAppError('Vehicle not found', 404);
   }
 
-  // Get historical fuel data (last 30 days)
   const thirtyDaysAgo = new Date();
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-  const fuelReports = await prisma.fuelReport.findMany({
-    where: {
-      vehicleId: id,
-      createdAt: { gte: thirtyDaysAgo }
-    },
-    orderBy: { period: 'desc' }
-  });
-
-  // Get recent routes for historical data
   const routes = await prisma.vehicleRoute.findMany({
     where: {
       vehicleId: id,
@@ -606,74 +608,79 @@ router.post('/:id/fuel-prediction', [
     take: 30
   });
 
-  // Prepare historical data for AI service
-  const historical_data = routes.map(route => ({
-    date: route.startedAt.toISOString().split('T')[0],
-    fuel_consumed: route.fuelUsed || 0,
-    distance_traveled: route.distanceKm || 0,
-    avg_speed: route.distanceKm && route.endedAt ? 
-      (route.distanceKm / ((route.endedAt.getTime() - route.startedAt.getTime()) / 3600000)) : 35,
-    route_type: "mixed" // Default value
-  }));
+  // HistoricalFuelData: date, fuel_consumed, distance_traveled, avg_speed?, route_type?
+  const historical_data = routes.map(route => {
+    const hours = route.endedAt ? (route.endedAt.getTime() - route.startedAt.getTime()) / 3_600_000 : 0;
+    return {
+      date: route.startedAt.toISOString().split('T')[0],
+      fuel_consumed: route.fuelUsed ?? 0,
+      distance_traveled: route.distanceKm ?? 0,
+      ...(route.distanceKm && hours > 0 ? { avg_speed: route.distanceKm / hours } : {}),
+      route_type: 'mixed',
+    };
+  });
 
+  // VehicleData: Prisma enum names (e.g. TRUCK, DIESEL) are the values ai-service expects
+  const aiRequest = {
+    vehicle: {
+      id: vehicle.id,
+      plate_number: vehicle.plateNumber,
+      vehicle_type: String(vehicle.type),
+      fuel_type: String(vehicle.fuelType),
+      fuel_capacity: vehicle.fuelCapacity,
+      year: vehicle.year,
+      model: vehicle.model
+    },
+    historical_data,
+    prediction_period: {
+      start_date: String(prediction_period.start_date),
+      end_date: String(prediction_period.end_date),
+    },
+    ...(planned_routes ? { planned_routes } : {}),
+    ...(external_factors ? { external_factors } : {}),
+  };
+
+  let prediction;
   try {
-    // Call AI service for fuel prediction
-    const aiRequest = {
+    prediction = await aiClient.predictFuelConsumption(aiRequest);
+  } catch (error) {
+    logger.error('Failed to predict fuel consumption:', { message: (error as Error)?.message });
+    return res.status(503).json({
+      success: false,
+      error: 'AI servisi şu anda kullanılamıyor',
+      code: 'AI_SERVICE_UNAVAILABLE',
+    });
+  }
+
+  await prisma.auditLog.create({
+    data: {
+      userId: req.user!.id,
+      action: 'FUEL_PREDICTION',
+      resource: 'vehicles',
+      details: {
+        vehicleId: id,
+        plateNumber: vehicle.plateNumber,
+        prediction_period: aiRequest.prediction_period,
+        predicted_consumption: prediction.predicted_consumption
+      },
+      ipAddress: req.ip,
+      userAgent: req.get('User-Agent')
+    }
+  });
+
+  res.json({
+    success: true,
+    message: 'Fuel prediction completed successfully',
+    data: {
       vehicle: {
         id: vehicle.id,
-        plate_number: vehicle.plateNumber,
-        vehicle_type: vehicle.type,
-        fuel_type: vehicle.fuelType,
-        fuel_capacity: vehicle.fuelCapacity,
-        year: vehicle.year,
-        model: vehicle.model
+        plateNumber: vehicle.plateNumber,
+        type: vehicle.type
       },
-      historical_data,
-      prediction_period,
-      planned_routes,
-      external_factors
-    };
-
-    const prediction = await aiClient.predictFuelConsumption(aiRequest);
-
-    // Log the prediction request
-    await prisma.auditLog.create({
-      data: {
-        userId: req.user!.id,
-        action: 'FUEL_PREDICTION',
-        resource: 'vehicles',
-        details: {
-          vehicleId: id,
-          plateNumber: vehicle.plateNumber,
-          prediction_period,
-          predicted_consumption: prediction.predicted_consumption
-        },
-        ipAddress: req.ip,
-        userAgent: req.get('User-Agent')
-      }
-    });
-
-    res.json({
-      success: true,
-      message: 'Fuel prediction completed successfully',
-      data: {
-        vehicle: {
-          id: vehicle.id,
-          plateNumber: vehicle.plateNumber,
-          type: vehicle.type
-        },
-        prediction,
-        historical_data_points: historical_data.length
-      }
-    });
-
-  } catch (error) {
-    logger.error('Failed to predict fuel consumption:', error);
-    if (error instanceof Error && error.message.includes('AI service')) {
-      throw createAppError('AI prediction service is currently unavailable', 503);
+      prediction,
+      historical_data_points: historical_data.length
     }
-    throw error;
-  }
+  });
 }));
 
 // Create new vehicle (PRESIDENT only)
@@ -685,7 +692,7 @@ router.post('/', requirePresident, sanitizeInput, [
   body('fuelType').isIn(Object.values(FuelType)).withMessage('Valid fuel type is required'),
   body('fuelCapacity').isFloat({ min: 0 }).withMessage('Fuel capacity must be a positive number'),
   body('assignedOperatorId').optional().isUUID().withMessage('Invalid operator ID'),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({
@@ -785,7 +792,7 @@ router.patch('/:id', requirePresident, sanitizeInput, [
   body('isActive').optional().isBoolean().withMessage('isActive must be boolean'),
   body('lastMaintenanceDate').optional().isISO8601().withMessage('Invalid date format'),
   body('nextMaintenanceDate').optional().isISO8601().withMessage('Invalid date format'),
-], asyncHandler(async (req: AuthenticatedRequest, res) => {
+], asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({

@@ -4,26 +4,35 @@ import { PrismaClient, UserRole } from '@prisma/client';
 import jwt from 'jsonwebtoken';
 import { authMiddleware, requireSupervisorOrAbove, requireOperatorOrAbove } from '@/middleware/auth';
 
-// Mock dependencies
+// Mock dependencies (factories are hoisted; access the mock via jest.requireMock)
 jest.mock('@/db', () => ({
-  user: {
-    findUnique: jest.fn(),
+  __esModule: true,
+  default: {
+    user: { findUnique: jest.fn() },
+    auditLog: { create: jest.fn().mockResolvedValue({}) },
   },
 }));
 
-jest.mock('ioredis', () => {
-  return jest.fn().mockImplementation(() => ({
-    setex: jest.fn(),
-    get: jest.fn().mockResolvedValue(null),
-    del: jest.fn(),
-  }));
-});
-
-const mockPrisma = {
-  user: {
-    findUnique: jest.fn(),
+// Shared Redis client used by auth: a session exists for every token created by
+// createValidToken (sessionId `sess-<userId>`); nothing is revoked.
+jest.mock('@/services/redis', () => ({
+  redis: {
+    get: jest.fn(async (key: string) => {
+      const prefix = 'refresh_token:sess-';
+      if (key.startsWith(prefix)) {
+        return JSON.stringify({ userId: key.slice(prefix.length), sessionId: key.slice('refresh_token:'.length) });
+      }
+      return null; // revoked_token:* / revoked_session:* not set
+    }),
+    setex: jest.fn().mockResolvedValue('OK'),
+    set: jest.fn().mockResolvedValue('OK'),
+    del: jest.fn().mockResolvedValue(1),
+    expire: jest.fn().mockResolvedValue(1),
+    on: jest.fn(),
   },
-} as any;
+}));
+
+const mockPrisma = (jest.requireMock('@/db') as any).default;
 
 // Test app setup
 function createTestApp() {
@@ -32,7 +41,7 @@ function createTestApp() {
   return app;
 }
 
-function createValidToken(userId: string, role: UserRole, sessionId = 'test-session'): string {
+function createValidToken(userId: string, role: UserRole, sessionId = `sess-${userId}`): string {
   return jwt.sign(
     {
       userId,

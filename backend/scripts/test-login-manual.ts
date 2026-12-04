@@ -1,3 +1,4 @@
+import { SEED_PASSWORDS } from '../src/database/seedCredentials';
 import axios from 'axios';
 
 const API_URL = process.env.API_URL || 'http://localhost:3001';
@@ -7,8 +8,8 @@ async function testManualLogin() {
   console.log(`📡 API URL: ${API_URL}\n`);
 
   const testCredentials = [
-    { email: 'president@oltubelediyesi.gov.tr', password: 'president123', name: 'President' },
-    { email: 'admin@oltubelediyesi.gov.tr', password: 'admin123', name: 'Admin' },
+    { email: 'president@oltubelediyesi.gov.tr', password: SEED_PASSWORDS.president, name: 'President' },
+    { email: 'admin@oltubelediyesi.gov.tr', password: SEED_PASSWORDS.admin, name: 'Admin' },
   ];
 
   for (const cred of testCredentials) {
