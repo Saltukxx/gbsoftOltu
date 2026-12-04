@@ -8,14 +8,14 @@ interface EnvConfig {
 
 const envConfig: EnvConfig = {
   VITE_API_URL: {
-    required: true,
-    default: 'http://localhost:3001',
-    description: 'Backend API URL',
+    required: false,
+    default: '',
+    description: 'Backend API URL (empty = same origin / Vite proxy)',
   },
   VITE_WS_URL: {
-    required: true,
-    default: 'ws://localhost:3001',
-    description: 'WebSocket server URL',
+    required: false,
+    default: '',
+    description: 'WebSocket server URL (empty = same origin / Vite proxy)',
   },
   VITE_APP_NAME: {
     required: false,
@@ -80,8 +80,8 @@ export function getRequiredEnv(key: string): string {
 
 // Export commonly used environment variables
 export const env = {
-  API_URL: getEnvWithDefault('VITE_API_URL', 'http://localhost:3001'),
-  WS_URL: getEnvWithDefault('VITE_WS_URL', 'ws://localhost:3001'),
+  API_URL: getEnvWithDefault('VITE_API_URL', ''),
+  WS_URL: getEnvWithDefault('VITE_WS_URL', ''),
   APP_NAME: getEnvWithDefault('VITE_APP_NAME', 'Oltu Municipality Platform'),
   MAPBOX_TOKEN: import.meta.env.VITE_MAPBOX_ACCESS_TOKEN,
   IS_DEV: import.meta.env.DEV,

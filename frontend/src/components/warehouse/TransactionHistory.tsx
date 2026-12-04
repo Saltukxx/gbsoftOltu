@@ -1,126 +1,75 @@
 import React from 'react'
 import type { WarehouseTransaction } from '@/types/warehouse'
 import { transactionTypeDisplayNames } from '@/types/warehouse'
-import { WarehouseTransactionType } from '@/types/warehouse'
+import { EmptyLine, Stamp } from '@/components/ui/Coupon'
+import { TRANSACTION_TONE } from './VoucherModal'
 
 interface TransactionHistoryProps {
   transactions: WarehouseTransaction[]
   isLoading?: boolean
 }
 
-const transactionTypeColors: Record<WarehouseTransactionType, string> = {
-  [WarehouseTransactionType.CHECK_IN]: 'bg-green-100 text-green-800',
-  [WarehouseTransactionType.CHECK_OUT]: 'bg-blue-100 text-blue-800',
-  [WarehouseTransactionType.TRANSFER]: 'bg-purple-100 text-purple-800',
-  [WarehouseTransactionType.ADJUSTMENT]: 'bg-orange-100 text-orange-800',
-}
+const dateFmt = new Intl.DateTimeFormat('tr-TR', { day: '2-digit', month: 'short', year: 'numeric' })
+const timeFmt = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' })
 
-export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
-  transactions,
-  isLoading,
-}) => {
-  if (isLoading) {
-    return (
-      <div className="card p-6">
-        <h3 className="text-lg font-medium text-gray-900 mb-4">İşlem Geçmişi</h3>
-        <div className="text-center py-8 text-gray-500">Yükleniyor...</div>
-      </div>
-    )
-  }
+const person = (u?: { firstName: string; lastName: string } | null) => (u ? `${u.firstName} ${u.lastName}` : null)
 
-  if (transactions.length === 0) {
-    return (
-      <div className="card p-6">
-        <h3 className="text-lg font-medium text-gray-900 mb-4">İşlem Geçmişi</h3>
-        <div className="text-center py-8 text-gray-500">Henüz işlem kaydı bulunmuyor.</div>
-      </div>
-    )
-  }
-
+/** Ledger of stock movements: one ruled line per voucher, its type stamped */
+export const TransactionHistory: React.FC<TransactionHistoryProps> = ({ transactions, isLoading }) => {
   return (
-    <div className="card p-6">
-      <h3 className="text-lg font-medium text-gray-900 mb-4">İşlem Geçmişi</h3>
-      <div className="overflow-x-auto">
-        <table className="min-w-full divide-y divide-gray-200">
-          <thead className="bg-gray-50">
-            <tr>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Tarih
-              </th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Tip
-              </th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Miktar
-              </th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Önceki
-              </th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Yeni
-              </th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Kullanıcı
-              </th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Notlar
-              </th>
-            </tr>
-          </thead>
-          <tbody className="bg-white divide-y divide-gray-200">
-            {transactions.map((transaction) => (
-              <tr key={transaction.id} className="hover:bg-gray-50">
-                <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">
-                  {new Date(transaction.createdAt).toLocaleString('tr-TR', {
-                    day: '2-digit',
-                    month: 'short',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </td>
-                <td className="px-4 py-3 whitespace-nowrap">
-                  <span
-                    className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
-                      transactionTypeColors[transaction.type]
-                    }`}
-                  >
-                    {transactionTypeDisplayNames[transaction.type]}
-                  </span>
-                </td>
-                <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">
-                  {transaction.quantity}
-                </td>
-                <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-500">
-                  {transaction.previousQuantity}
-                </td>
-                <td className="px-4 py-3 whitespace-nowrap text-sm font-medium text-gray-900">
-                  {transaction.newQuantity}
-                </td>
-                <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">
-                  {transaction.user
-                    ? `${transaction.user.firstName} ${transaction.user.lastName}`
-                    : '-'}
-                  {transaction.assignedUser && (
-                    <div className="text-xs text-gray-500 mt-1">
-                      → {transaction.assignedUser.firstName} {transaction.assignedUser.lastName}
-                    </div>
-                  )}
-                </td>
-                <td className="px-4 py-3 text-sm text-gray-500">
-                  {transaction.notes || '-'}
-                  {transaction.transferToLocation && (
-                    <div className="text-xs text-gray-400 mt-1">
-                      → {transaction.transferToLocation}
-                    </div>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
+    <section className="border-t border-navy-900" aria-labelledby="ledger-title">
+      <h3 id="ledger-title" className="label-caps px-4 pb-2 pt-3.5">
+        İşlem defteri
+      </h3>
+
+      {isLoading ? (
+        <EmptyLine>Yükleniyor...</EmptyLine>
+      ) : transactions.length === 0 ? (
+        <EmptyLine>Henüz işlem kaydı bulunmuyor.</EmptyLine>
+      ) : (
+        <ol className="border-t border-navy-900">
+          {transactions.map((t) => {
+            const when = new Date(t.createdAt)
+            const actor = person(t.user)
+            const to = person(t.assignedUser)
+            const delta = t.newQuantity - t.previousQuantity
+            return (
+              <li
+                key={t.id}
+                className="book-row grid grid-cols-[auto_1fr_auto] items-start gap-x-3 gap-y-1 px-4 py-3"
+              >
+                <div className="w-[4.5rem]">
+                  <p className="figure text-[15px] leading-tight">{timeFmt.format(when)}</p>
+                  <p className="text-xs text-stock-600">{dateFmt.format(when)}</p>
+                </div>
+
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Stamp tone={TRANSACTION_TONE[t.type]}>{transactionTypeDisplayNames[t.type]}</Stamp>
+                    <span className="text-sm text-stock-700">
+                      {actor ?? '—'}
+                      {to && <> → {to}</>}
+                      {t.transferToLocation && <> → {t.transferToLocation}</>}
+                    </span>
+                  </div>
+                  {t.notes && <p className="mt-1 text-sm text-stock-600">{t.notes}</p>}
+                </div>
+
+                <div className="text-right">
+                  <p className="figure text-lg leading-tight">
+                    {delta > 0 ? '+' : ''}
+                    {delta !== 0 ? delta : t.quantity}
+                  </p>
+                  <p className="text-xs text-stock-600 whitespace-nowrap">
+                    <span className="figure text-carbon-500">{t.previousQuantity}</span> →{' '}
+                    <span className="figure">{t.newQuantity}</span>
+                  </p>
+                </div>
+              </li>
+            )
+          })}
+        </ol>
+      )}
+    </section>
   )
 }
-

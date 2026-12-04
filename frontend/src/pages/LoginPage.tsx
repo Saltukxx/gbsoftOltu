@@ -1,9 +1,10 @@
-import React, { useState, useCallback } from 'react'
+import { useState, useCallback } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useAuthStore } from '@/stores/authStore'
-import { Building, LogIn, Eye, EyeOff } from 'lucide-react'
+import { LogIn, Eye, EyeOff } from 'lucide-react'
+import { LogoSlot } from '@/components/ui/Coupon'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { LoadingButton } from '@/components/ui/LoadingStates'
 import { useToast } from '@/components/ui/Toast'
@@ -42,91 +43,111 @@ export default function LoginPage() {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-md w-full space-y-8">
-        {/* Header */}
-        <div className="text-center">
-          <div className="mx-auto h-16 w-16 bg-blue-600 rounded-full flex items-center justify-center">
-            <Building className="h-8 w-8 text-white" />
+      <div className="min-h-[100dvh] bg-stock-100 lg:grid lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+        {/* Navy stub: the municipality, nothing else */}
+        <header className="bg-navy-900 text-white lg:min-h-[100dvh]">
+          <div className="flex items-center gap-4 px-5 py-6 sm:px-8 lg:h-full lg:flex-col lg:items-start lg:justify-between lg:px-12 lg:py-12">
+            <LogoSlot inverted className="h-16 w-16 flex-shrink-0 lg:h-28 lg:w-28" />
+            <div className="min-w-0">
+              <p className="font-cond font-extrabold uppercase leading-[0.92] text-white text-[32px] sm:text-[40px] lg:text-[72px] xl:text-[88px]">
+                Oltu
+                <br />
+                Belediyesi
+              </p>
+              <p className="mt-2 font-cond font-bold uppercase tracking-[0.08em] text-sm text-navy-200 lg:mt-4 lg:text-base">
+                Erzurum
+              </p>
+            </div>
           </div>
-          <h2 className="mt-6 text-3xl font-bold text-gray-900">
-            Oltu Belediyesi
-          </h2>
-          <p className="mt-2 text-sm text-gray-600">
-            Akıllı Yönetim Platformu
-          </p>
-        </div>
+        </header>
 
-        {/* Login Form */}
-        <form className="mt-8 space-y-6" onSubmit={handleSubmit(onSubmit)}>
-          <div className="bg-white rounded-lg shadow-lg p-6 space-y-4">
-            {error && (
-              <div className="bg-red-50 border border-red-200 rounded-md p-4">
-                <p className="text-sm text-red-600">{error}</p>
-              </div>
-            )}
-
-            {/* Email Field */}
-            <div>
-              <label htmlFor="email" className="block text-sm font-medium text-gray-700 mb-1">
-                E-posta
-              </label>
-              <input
-                {...register('email')}
-                type="email"
-                autoComplete="email"
-                className={`input w-full ${errors.email ? 'border-red-300 focus:border-red-500 focus:ring-red-500' : ''}`}
-                placeholder="ornek@oltubelediyesi.gov.tr"
-              />
-              {errors.email && (
-                <p className="mt-1 text-sm text-red-600">{errors.email.message}</p>
-              )}
+        {/* The coupon */}
+        <main className="flex items-start justify-center px-4 py-8 sm:px-8 sm:py-12 lg:items-center">
+          <form className="coupon w-full max-w-[26rem]" onSubmit={handleSubmit(onSubmit)} noValidate>
+            <div className="coupon-head">
+              <h1 className="label-caps">Personel girişi</h1>
             </div>
 
-            {/* Password Field */}
-            <div>
-              <label htmlFor="password" className="block text-sm font-medium text-gray-700 mb-1">
-                Şifre
-              </label>
-              <div className="relative">
+            <div className="space-y-5 px-5 py-6 sm:px-6">
+              {error && (
+                <div role="alert" className="border border-stamp-500 px-3 py-2.5">
+                  <p className="text-[15px] text-stamp-700">{error}</p>
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="email" className="field-label">
+                  E-posta
+                </label>
                 <input
-                  {...register('password')}
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="current-password"
-                  className={`input w-full pr-10 ${errors.password ? 'border-red-300 focus:border-red-500 focus:ring-red-500' : ''}`}
-                  placeholder="••••••••"
+                  {...register('email')}
+                  id="email"
+                  type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  aria-invalid={errors.email ? true : undefined}
+                  aria-describedby={errors.email ? 'email-error' : undefined}
+                  className={`input h-12 ${errors.email ? 'border-stamp-500' : ''}`}
+                  placeholder="ornek@oltubelediyesi.gov.tr"
                 />
-                <button
-                  type="button"
-                  className="absolute inset-y-0 right-0 pr-3 flex items-center"
-                  onClick={() => setShowPassword(!showPassword)}
-                >
-                  {showPassword ? (
-                    <EyeOff className="h-4 w-4 text-gray-400" />
-                  ) : (
-                    <Eye className="h-4 w-4 text-gray-400" />
-                  )}
-                </button>
+                {errors.email && (
+                  <p id="email-error" className="mt-1.5 text-sm text-stamp-700">{errors.email.message}</p>
+                )}
               </div>
-              {errors.password && (
-                <p className="mt-1 text-sm text-red-600">{errors.password.message}</p>
-              )}
+
+              <div>
+                <label htmlFor="password" className="field-label">
+                  Şifre
+                </label>
+                <div className="relative">
+                  <input
+                    {...register('password')}
+                    id="password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    aria-invalid={errors.password ? true : undefined}
+                    aria-describedby={errors.password ? 'password-error' : undefined}
+                    className={`input h-12 pr-12 ${errors.password ? 'border-stamp-500' : ''}`}
+                  />
+                  <button
+                    type="button"
+                    className="absolute inset-y-0 right-0 flex w-12 items-center justify-center text-navy-700 hover:text-navy-900"
+                    onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? 'Şifreyi gizle' : 'Şifreyi göster'}
+                    aria-pressed={showPassword}
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-5 w-5" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-5 w-5" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                {errors.password && (
+                  <p id="password-error" className="mt-1.5 text-sm text-stamp-700">{errors.password.message}</p>
+                )}
+              </div>
             </div>
 
-            {/* Submit Button */}
-            <LoadingButton
-              type="submit"
-              loading={isLoading}
-              disabled={isLoading}
-              variant="primary"
-              className="w-full h-11 text-base font-medium"
-            >
-              <LogIn className="w-4 h-4 mr-2" />
-              Giriş Yap
-            </LoadingButton>
-          </div>
-        </form>
-      </div>
+            <div className="border-t border-dashed border-navy-900 px-5 py-5 sm:px-6">
+              <LoadingButton
+                type="submit"
+                loading={isLoading}
+                disabled={isLoading}
+                variant="primary"
+                className="w-full h-12 text-base"
+              >
+                {!isLoading && <LogIn className="h-5 w-5" aria-hidden="true" />}
+                Giriş Yap
+              </LoadingButton>
+              <p className="mt-3 text-sm text-stock-600">
+                Hesabınız yoksa veya şifrenizi unuttuysanız birim yöneticinize başvurun.
+              </p>
+            </div>
+          </form>
+        </main>
       </div>
     </ErrorBoundary>
   )

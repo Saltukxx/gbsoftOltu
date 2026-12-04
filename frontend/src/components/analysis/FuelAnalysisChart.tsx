@@ -1,16 +1,18 @@
 import React from 'react'
+import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
+import { Coupon } from '@/components/ui/Coupon'
 import {
-  LineChart,
-  Line,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
-} from 'recharts'
+  INK,
+  axisProps,
+  gridProps,
+  ChartTooltip,
+  tooltipCursor,
+  ChartPanel,
+  FigureRow,
+  NoData,
+  keyLabel,
+  fmt,
+} from './chartTheme'
 
 interface FuelAnalysisChartProps {
   totalConsumption: number
@@ -31,7 +33,7 @@ export const FuelAnalysisChart: React.FC<FuelAnalysisChartProps> = ({
   trends,
 }) => {
   const vehicleTypeData = Object.entries(consumptionByVehicleType).map(([type, consumption]) => ({
-    name: type,
+    name: keyLabel(type),
     consumption: Number(consumption.toFixed(2)),
   }))
 
@@ -41,67 +43,59 @@ export const FuelAnalysisChart: React.FC<FuelAnalysisChartProps> = ({
   }))
 
   return (
-    <div className="space-y-6">
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="card p-4">
-          <div className="text-sm text-gray-500">Toplam Yakıt Tüketimi</div>
-          <div className="text-2xl font-bold text-gray-900">
-            {totalConsumption.toFixed(2)} L
-          </div>
-        </div>
-        <div className="card p-4">
-          <div className="text-sm text-gray-500">Toplam Yakıt Maliyeti</div>
-          <div className="text-2xl font-bold text-gray-900">
-            {totalCost.toFixed(2)} ₺
-          </div>
-        </div>
-        <div className="card p-4">
-          <div className="text-sm text-gray-500">Ortalama Verimlilik</div>
-          <div className="text-2xl font-bold text-gray-900">
-            {averageEfficiency.toFixed(2)} km/L
-          </div>
-        </div>
-      </div>
+    <Coupon title="Yakıt">
+      <FigureRow
+        items={[
+          { label: 'Toplam tüketim', value: fmt(totalConsumption, 0), unit: 'L' },
+          { label: 'Toplam maliyet', value: fmt(totalCost, 0), unit: '₺' },
+          { label: 'Ortalama verim', value: fmt(averageEfficiency, 2), unit: 'km/L' },
+        ]}
+      />
 
-      {/* Consumption Trends */}
-      <div className="card p-6">
-        <h3 className="text-lg font-medium text-gray-900 mb-4">Yakıt Tüketim Trendi</h3>
-        <ResponsiveContainer width="100%" height={300}>
-          <LineChart data={trendsData}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="period" />
-            <YAxis />
-            <Tooltip />
-            <Legend />
-            <Line
-              type="monotone"
-              dataKey="consumption"
-              stroke="#3b82f6"
-              strokeWidth={2}
-              name="Tüketim (L)"
-            />
-          </LineChart>
-        </ResponsiveContainer>
-      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2">
+        <ChartPanel title="Tüketim eğilimi (L)">
+          {trendsData.length === 0 ? (
+            <NoData />
+          ) : (
+            <ResponsiveContainer width="100%" height={260}>
+              <LineChart data={trendsData} margin={{ left: -8, right: 8 }}>
+                <CartesianGrid {...gridProps} />
+                <XAxis dataKey="period" {...axisProps} />
+                <YAxis {...axisProps} />
+                <Tooltip content={<ChartTooltip />} cursor={{ stroke: INK.grid }} />
+                <Line
+                  type="linear"
+                  dataKey="consumption"
+                  stroke={INK.carbon}
+                  strokeWidth={2}
+                  dot={{ r: 3, fill: INK.carbon, strokeWidth: 0 }}
+                  activeDot={{ r: 5, fill: INK.carbon, stroke: '#fff', strokeWidth: 2 }}
+                  name="Tüketim (L)"
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          )}
+        </ChartPanel>
 
-      {/* Consumption by Vehicle Type */}
-      <div className="card p-6">
-        <h3 className="text-lg font-medium text-gray-900 mb-4">
-          Araç Tipine Göre Yakıt Tüketimi
-        </h3>
-        <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={vehicleTypeData}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="name" />
-            <YAxis />
-            <Tooltip />
-            <Legend />
-            <Bar dataKey="consumption" fill="#f59e0b" name="Tüketim (L)" />
-          </BarChart>
-        </ResponsiveContainer>
+        <ChartPanel
+          title="Araç tipine göre tüketim (L)"
+          className="border-t border-dashed border-navy-900 lg:border-t-0 lg:border-l"
+        >
+          {vehicleTypeData.length === 0 ? (
+            <NoData />
+          ) : (
+            <ResponsiveContainer width="100%" height={260}>
+              <BarChart data={vehicleTypeData} margin={{ left: -8, right: 8 }}>
+                <CartesianGrid {...gridProps} />
+                <XAxis dataKey="name" {...axisProps} interval={0} />
+                <YAxis {...axisProps} />
+                <Tooltip content={<ChartTooltip />} cursor={tooltipCursor} />
+                <Bar dataKey="consumption" fill={INK.navy} name="Tüketim (L)" maxBarSize={48} />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </ChartPanel>
       </div>
-    </div>
+    </Coupon>
   )
 }
-

@@ -1,6 +1,6 @@
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
-import type { User, AuthResponse, LoginCredentials } from '@/types'
+import { persist, createJSONStorage } from 'zustand/middleware'
+import type { User, LoginCredentials } from '@/types'
 import { authService } from '@/services/authService'
 
 interface AuthState {
@@ -86,12 +86,18 @@ export const useAuthStore = create<AuthState & AuthActions>()(
             throw new Error('No refresh token available')
           }
 
-          const response = await authService.refreshToken(refreshToken)
-          
+          const response: any = await authService.refreshToken(refreshToken)
+          // Backend returns tokens at top level; tolerate a nested `data` envelope too
+          const accessToken = response?.accessToken ?? response?.data?.accessToken
+          const newRefreshToken = response?.refreshToken ?? response?.data?.refreshToken
+          if (!accessToken) {
+            throw new Error('Invalid refresh response')
+          }
+
           set({
-            accessToken: response.accessToken,
+            accessToken,
             // Update refresh token if a new one is provided (token rotation)
-            refreshToken: response.refreshToken || get().refreshToken,
+            refreshToken: newRefreshToken || get().refreshToken,
             error: null,
           })
         } catch (error) {
@@ -117,18 +123,7 @@ export const useAuthStore = create<AuthState & AuthActions>()(
       name: 'auth-storage',
       // Use sessionStorage instead of localStorage for better security
       // Tokens will be cleared when the browser session ends
-      storage: {
-        getItem: (name) => {
-          const str = sessionStorage.getItem(name);
-          return str ? JSON.parse(str) : null;
-        },
-        setItem: (name, value) => {
-          sessionStorage.setItem(name, JSON.stringify(value));
-        },
-        removeItem: (name) => {
-          sessionStorage.removeItem(name);
-        },
-      },
+      storage: createJSONStorage(() => sessionStorage),
       partialize: (state) => ({
         user: state.user,
         accessToken: state.accessToken,
@@ -138,26 +133,3 @@ export const useAuthStore = create<AuthState & AuthActions>()(
     }
   )
 )
-
-// Helper to check if user has required role
-export const useHasRole = (requiredRole: string | string[]) => {
-  const user = useAuthStore((state) => state.user)
-  
-  if (!user) return false
-  
-  const roles = Array.isArray(requiredRole) ? requiredRole : [requiredRole]
-  
-  const roleHierarchy = {
-    MESSENGER: 1,
-    OPERATOR: 2,
-    DEPO_KULLANICISI: 2.5,
-    SUPERVISOR: 3,
-    ADMIN: 4,
-    PRESIDENT: 5,
-  }
-  
-  const userLevel = roleHierarchy[user.role as keyof typeof roleHierarchy] || 0
-  const requiredLevel = Math.min(...roles.map(role => roleHierarchy[role as keyof typeof roleHierarchy] || 0))
-  
-  return userLevel >= requiredLevel
-}

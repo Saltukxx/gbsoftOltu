@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import { websocketService } from '@/services/websocketService'
-import { useToast, useNetworkStatus } from '@/components/ui/Toast'
+import { useNetworkStatus } from '@/components/ui/Toast'
 import type { Vehicle, VehicleLocation, TelemetryData, WebSocketMessage } from '@/types'
 import { MAX_ROUTE_POINTS } from '@/types/vehicles'
 
@@ -104,7 +104,6 @@ export function useVehicleLiveData(): UseVehicleLiveDataReturn {
   const rafRef = useRef<number | null>(null)
   const pendingUpdatesRef = useRef<VehicleLocation[]>([])
 
-  const toast = useToast()
   const { isOnline } = useNetworkStatus()
 
   // Fetch vehicles data
@@ -145,12 +144,7 @@ export function useVehicleLiveData(): UseVehicleLiveDataReturn {
       return failureCount < 2 // Only retry up to 2 times for other errors
     },
     retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 30000), // Exponential backoff
-    onError: (err: any) => {
-      // Don't show error toast for rate limit errors or server not running (handled by UI)
-      if (err?.response?.status !== 429 && !err?.message?.includes('Sunucuya bağlanılamıyor')) {
-        toast.error('Araç verileri alınamadı', err.message)
-      }
-    }
+    meta: { errorTitle: 'Araç verileri alınamadı' },
   })
 
   const vehiclesData = vehiclesResponse?.data
@@ -194,12 +188,7 @@ export function useVehicleLiveData(): UseVehicleLiveDataReturn {
       return failureCount < 1
     },
     retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 30000),
-    onError: (err: any) => {
-      // Don't show error toast for server not running or rate limits
-      if (err?.response?.status !== 429 && !err?.message?.includes('Sunucuya bağlanılamıyor')) {
-        toast.warning('Konum verileri alınamadı', 'Bağlantınızı kontrol edin')
-      }
-    }
+    meta: { errorTitle: 'Konum verileri alınamadı', errorLevel: 'warning' },
   })
 
   // Update location history from API data
@@ -371,37 +360,12 @@ export function useVehicleLiveData(): UseVehicleLiveDataReturn {
       )
     }
 
-    const handleTelemetryData = (message: WebSocketMessage | TelemetryData) => {
-      const payload = (message as WebSocketMessage)?.data ?? message
-      if (!payload || typeof (payload as any).vehicleId !== 'string') return
-
-      const telemetry = payload as TelemetryData
-
-      setVehicles((prev) =>
-        prev.map((vehicle) =>
-          vehicle.id === telemetry.vehicleId
-            ? { ...vehicle, lastTelemetry: telemetry }
-            : vehicle
-        )
-      )
-
-      if (telemetry.fuelLevel && telemetry.fuelLevel < 20) {
-        const vehicle = vehiclesRef.current.find((item) => item.id === telemetry.vehicleId)
-        toast.warning(
-          'Düşük yakıt seviyesi',
-          `${vehicle?.plateNumber ?? telemetry.vehicleId}: %${Math.round(telemetry.fuelLevel)}`
-        )
-      }
-    }
-
     websocketService.onVehicleLocation(handleVehicleLocation)
-    websocketService.onTelemetryData(handleTelemetryData)
 
     return () => {
       websocketService.off('vehicle:location', handleVehicleLocation)
-      websocketService.off('vehicle:telemetry', handleTelemetryData)
     }
-  }, [isOnline, addLocationToHistory, toast])
+  }, [isOnline, addLocationToHistory])
 
   // Helper functions
   const getVehicleStatus = useCallback((vehicle: VehicleWithLocation) => {

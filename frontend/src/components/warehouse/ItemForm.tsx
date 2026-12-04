@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react'
-import { X } from 'lucide-react'
 import type {
   WarehouseItem,
   WarehouseItemCreateInput,
@@ -13,6 +12,7 @@ import {
   categoryDisplayNames,
   conditionDisplayNames,
 } from '@/types/warehouse'
+import { VoucherModal, VoucherActions, Req } from './VoucherModal'
 
 interface ItemFormProps {
   isOpen: boolean
@@ -87,57 +87,47 @@ export const ItemForm: React.FC<ItemFormProps> = ({ isOpen, onClose, onSubmit, i
     }
   }
 
-  if (!isOpen) return null
-
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto">
-        <div className="p-6 border-b border-gray-200 flex items-center justify-between">
-          <h2 className="text-2xl font-bold text-gray-900">
-            {item ? 'Ürünü Düzenle' : 'Yeni Ürün Ekle'}
-          </h2>
-          <button
-            onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 transition-colors"
-          >
-            <X className="w-6 h-6" />
-          </button>
-        </div>
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+    <VoucherModal isOpen={isOpen} onClose={onClose} title={item ? 'Ürünü düzenle' : 'Yeni ürün'} size="lg">
+      <form onSubmit={handleSubmit}>
+        <div className="space-y-4 px-4 py-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Ürün Adı <span className="text-red-500">*</span>
+            <label htmlFor="item-name" className="field-label">
+              Ürün adı<Req />
             </label>
             <input
+              id="item-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="input h-11"
               required
             />
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
+            <label htmlFor="item-description" className="field-label">
               Açıklama
             </label>
             <textarea
+              id="item-description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="input h-auto min-h-[5rem]"
               rows={3}
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Kategori <span className="text-red-500">*</span>
+              <label htmlFor="item-category" className="field-label">
+                Kategori<Req />
               </label>
               <select
+                id="item-category"
                 value={category}
                 onChange={(e) => setCategory(e.target.value as WarehouseItemCategory)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="input h-11"
                 required
               >
                 {Object.values(CategoryEnum).map((cat) => (
@@ -149,13 +139,14 @@ export const ItemForm: React.FC<ItemFormProps> = ({ isOpen, onClose, onSubmit, i
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Durum <span className="text-red-500">*</span>
+              <label htmlFor="item-condition" className="field-label">
+                Durum<Req />
               </label>
               <select
+                id="item-condition"
                 value={condition}
                 onChange={(e) => setCondition(e.target.value as WarehouseItemCondition)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="input h-11"
                 required
               >
                 {Object.values(ConditionEnum).map((cond) => (
@@ -167,29 +158,33 @@ export const ItemForm: React.FC<ItemFormProps> = ({ isOpen, onClose, onSubmit, i
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
+              <label htmlFor="item-sku" className="field-label">
                 SKU
               </label>
               <input
+                id="item-sku"
                 type="text"
                 value={sku}
                 onChange={(e) => setSku(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="input h-11 font-cond font-bold text-carbon-700 tabular-nums"
+                autoCapitalize="characters"
               />
             </div>
 
             {!item && (
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Miktar <span className="text-red-500">*</span>
+                <label htmlFor="item-quantity" className="field-label">
+                  Miktar<Req />
                 </label>
                 <input
+                  id="item-quantity"
                   type="number"
+                  inputMode="numeric"
                   value={quantity}
                   onChange={(e) => setQuantity(parseInt(e.target.value) || 0)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="input h-11 font-cond font-bold text-carbon-700 tabular-nums"
                   min={0}
                   required
                 />
@@ -198,38 +193,29 @@ export const ItemForm: React.FC<ItemFormProps> = ({ isOpen, onClose, onSubmit, i
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Konum <span className="text-red-500">*</span>
+            <label htmlFor="item-location" className="field-label">
+              Konum<Req />
             </label>
             <input
+              id="item-location"
               type="text"
               value={location}
               onChange={(e) => setLocation(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="input h-11"
               required
             />
           </div>
+        </div>
 
-          <div className="flex justify-end space-x-3 pt-4 border-t border-gray-200">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-gray-700 bg-gray-100 rounded-md hover:bg-gray-200 transition-colors"
-              disabled={isSubmitting}
-            >
-              İptal
-            </button>
-            <button
-              type="submit"
-              className="px-4 py-2 text-white bg-blue-600 rounded-md hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              disabled={isSubmitting}
-            >
-              {isSubmitting ? 'Kaydediliyor...' : item ? 'Güncelle' : 'Oluştur'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        <VoucherActions>
+          <button type="button" onClick={onClose} className="btn-ghost h-11" disabled={isSubmitting}>
+            İptal
+          </button>
+          <button type="submit" className="btn-primary h-11" disabled={isSubmitting}>
+            {isSubmitting ? 'Kaydediliyor...' : item ? 'Güncelle' : 'Oluştur'}
+          </button>
+        </VoucherActions>
+      </form>
+    </VoucherModal>
   )
 }
-

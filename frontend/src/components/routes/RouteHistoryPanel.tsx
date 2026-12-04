@@ -3,25 +3,31 @@
  * Displays previously optimized routes with comparison functionality
  */
 
-import { useState, useEffect } from 'react'
-import {
-  History,
-  TrendingDown,
-  Clock,
-  Fuel,
-  Route as RouteIcon,
-  Eye,
-  Trash2,
-  CheckCircle,
-  Circle,
-  BarChart2,
-  Calendar,
-  RefreshCw
-} from 'lucide-react'
-import { OptimizedRoute } from '@/hooks/useRouteOptimization'
+import { useState, useEffect, useRef } from 'react'
+import clsx from 'clsx'
+import { Eye, RefreshCw, X, ChevronDown } from 'lucide-react'
 import { apiClient } from '@/services/api'
 import { formatDistanceToNow } from 'date-fns'
 import { tr } from 'date-fns/locale'
+import { EmptyLine, Stamp } from '@/components/ui/Coupon'
+
+export const ALGORITHM_LABEL: Record<string, string> = {
+  nearest_neighbor: 'En yakın komşu',
+  NEAREST_NEIGHBOR: 'En yakın komşu',
+  genetic: 'Genetik',
+  GENETIC: 'Genetik',
+  ant_colony: 'Karınca kolonisi',
+  ANT_COLONY: 'Karınca kolonisi',
+  hybrid: 'Hibrit',
+  HYBRID: 'Hibrit',
+}
+
+export const algorithmLabel = (algorithm?: string) =>
+  algorithm ? ALGORITHM_LABEL[algorithm] ?? algorithm.replace(/_/g, ' ').toLocaleLowerCase('tr-TR') : '—'
+
+const num1 = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 1 })
+const num0 = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 0 })
+const ago = (iso: string) => formatDistanceToNow(new Date(iso), { addSuffix: true, locale: tr })
 
 interface RouteHistoryItem {
   id: string
@@ -53,6 +59,23 @@ interface RouteHistoryPanelProps {
   vehicleId?: string
   onRouteSelect?: (route: RouteHistoryItem) => void
   onCompare?: (routes: RouteHistoryItem[]) => void
+}
+
+/** "12,4 km" with an optional "%8 tasarruf" line, figures in carbon */
+function Metric({ label, value, unit, percent }: { label: string; value: string; unit: string; percent?: number }) {
+  return (
+    <div>
+      <dt className="field-label mb-0.5">{label}</dt>
+      <dd className="text-sm text-stock-600">
+        <span className="figure text-lg leading-none">{value}</span> {unit}
+        {!!percent && percent > 0 && (
+          <span className="block text-xs">
+            <span className="figure text-xs">%{num0.format(percent)}</span> tasarruf
+          </span>
+        )}
+      </dd>
+    </div>
+  )
 }
 
 export function RouteHistoryPanel({
@@ -128,62 +151,51 @@ export function RouteHistoryPanel({
   }
 
   if (!vehicleId) {
-    return (
-      <div className="p-8 text-center text-gray-500">
-        <History className="w-12 h-12 mx-auto mb-3 opacity-50" />
-        <p>Geçmiş rotaları görüntülemek için bir araç seçin</p>
-      </div>
-    )
+    return <EmptyLine>Geçmiş rotaları görüntülemek için bir araç seçin</EmptyLine>
   }
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex h-full flex-col">
       {/* Header */}
-      <div className="p-4 border-b border-gray-200">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <History className="w-5 h-5 text-gray-700" />
-            <h3 className="font-semibold text-gray-900">Rota Geçmişi</h3>
-          </div>
+      <div className="border-b border-dashed border-navy-900 px-4 py-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="sr-only">Rota Geçmişi</h2>
+          <p className="text-sm text-stock-600">
+            Seçili aracın son <span className="figure">{history.length}</span> optimizasyonu
+          </p>
           <button
             onClick={fetchHistory}
             disabled={isLoading}
-            className="p-1 text-gray-500 hover:text-gray-700 disabled:opacity-50"
+            className="inline-flex h-11 w-11 items-center justify-center text-navy-700 hover:bg-navy-50 hover:text-navy-900 disabled:opacity-50 sm:h-9 sm:w-9"
+            aria-label="Geçmişi yenile"
           >
-            <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={clsx('h-4 w-4', isLoading && 'animate-spin')} aria-hidden="true" />
           </button>
         </div>
 
         {/* Compare Mode Toggle */}
-        <div className="flex items-center justify-between">
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <button
             onClick={() => {
               setCompareMode(!compareMode)
               setSelectedRoutes(new Set())
             }}
-            className={`text-sm px-3 py-1.5 rounded-lg transition-colors ${
-              compareMode
-                ? 'bg-blue-600 text-white'
-                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-            }`}
+            aria-pressed={compareMode}
+            className={clsx('btn-secondary btn-sm max-sm:h-11', compareMode && 'bg-navy-900 text-white')}
           >
-            <BarChart2 className="w-4 h-4 inline mr-1" />
             {compareMode ? 'Karşılaştırma Modunda' : 'Karşılaştır'}
           </button>
 
           {compareMode && selectedRoutes.size >= 2 && (
-            <button
-              onClick={handleCompare}
-              className="text-sm px-3 py-1.5 bg-green-600 text-white rounded-lg hover:bg-green-700"
-            >
-              {selectedRoutes.size} Rotayı Karşılaştır
+            <button onClick={handleCompare} className="btn-secondary btn-sm max-sm:h-11">
+              <span className="figure text-sm">{selectedRoutes.size}</span> Rotayı Karşılaştır
             </button>
           )}
         </div>
 
         {compareMode && (
-          <p className="text-xs text-gray-500 mt-2">
-            Karşılaştırmak için en fazla 3 rota seçin ({selectedRoutes.size}/3)
+          <p className="mt-2 text-sm text-stock-600">
+            Karşılaştırmak için en fazla 3 rota seçin (<span className="figure">{selectedRoutes.size}/3</span>)
           </p>
         )}
       </div>
@@ -191,179 +203,144 @@ export function RouteHistoryPanel({
       {/* History List */}
       <div className="flex-1 overflow-y-auto">
         {isLoading ? (
-          <div className="p-8 text-center">
-            <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-            <p className="text-sm text-gray-500">Yükleniyor...</p>
-          </div>
+          <p className="flex items-center gap-2 px-4 py-6 label-caps" role="status">
+            <span className="spinner h-4 w-4" aria-hidden="true" />
+            Yükleniyor...
+          </p>
         ) : history.length === 0 ? (
-          <div className="p-8 text-center text-gray-500">
-            <History className="w-12 h-12 mx-auto mb-3 opacity-50" />
-            <p className="text-sm">Henüz optimize edilmiş rota yok</p>
-          </div>
+          <EmptyLine>Henüz optimize edilmiş rota yok</EmptyLine>
         ) : (
-          <div className="divide-y divide-gray-200">
+          <ul>
             {history.map((route) => {
               const isSelected = selectedRoutes.has(route.id)
               const isExpanded = expandedId === route.id
 
               return (
-                <div
+                <li
                   key={route.id}
-                  className={`p-4 cursor-pointer transition-colors ${
-                    isSelected
-                      ? 'bg-blue-50 border-l-4 border-blue-600'
-                      : 'hover:bg-gray-50'
-                  } ${route.isApplied ? 'bg-green-50' : ''}`}
-                  onClick={() => handleRouteClick(route)}
+                  className={clsx('book-row', isSelected && 'bg-carbon-50 ring-2 ring-inset ring-carbon-700')}
                 >
-                  <div className="flex items-start gap-3">
+                  <div className="flex items-start gap-3 px-4 pt-3">
                     {/* Selection Checkbox (in compare mode) */}
                     {compareMode && (
-                      <div className="mt-1">
-                        {isSelected ? (
-                          <CheckCircle className="w-5 h-5 text-blue-600" />
-                        ) : (
-                          <Circle className="w-5 h-5 text-gray-300" />
-                        )}
-                      </div>
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleRouteSelection(route.id)}
+                        disabled={!isSelected && selectedRoutes.size >= 3}
+                        className="mt-1 h-5 w-5 shrink-0 accent-carbon-700"
+                        aria-label={`${route.numberOfStops} duraklı rotayı karşılaştırmaya ekle`}
+                      />
                     )}
 
-                    {/* Route Info */}
-                    <div className="flex-1 min-w-0">
-                      {/* Header */}
-                      <div className="flex items-start justify-between gap-2 mb-2">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium text-gray-900 text-sm">
-                              {route.numberOfStops} Durak
-                            </span>
-                            <span className="px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-700 rounded-full capitalize">
-                              {route.algorithm}
-                            </span>
-                            {route.isApplied && (
-                              <span className="px-2 py-0.5 text-xs font-medium bg-green-100 text-green-700 rounded-full">
-                                Uygulandı
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1 mt-1 text-xs text-gray-500">
-                            <Calendar className="w-3 h-3" />
-                            {formatDistanceToNow(new Date(route.createdAt), {
-                              addSuffix: true,
-                              locale: tr,
-                            })}
-                          </div>
-                        </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRouteClick(route)}
+                      aria-expanded={compareMode ? undefined : isExpanded}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <span className="flex flex-wrap items-baseline gap-x-2">
+                        <span className="text-[15px] text-navy-900">
+                          <span className="figure text-xl leading-none">{route.numberOfStops}</span> Durak
+                        </span>
+                        <span className="text-sm text-stock-600">· {algorithmLabel(route.algorithm)}</span>
+                      </span>
+                      <span className="mt-0.5 flex items-center gap-1 text-sm text-stock-600">
+                        {ago(route.createdAt)}
+                        {!compareMode && (
+                          <ChevronDown
+                            className={clsx('h-4 w-4 transition-transform', isExpanded && 'rotate-180')}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </span>
+                    </button>
 
-                        {!route.isApplied && !compareMode && (
+                    <div className="shrink-0">
+                      {route.isApplied ? (
+                        <Stamp tone="green">
+                          Uygulandı
+                        </Stamp>
+                      ) : (
+                        !compareMode && (
                           <button
                             onClick={(e) => handleMarkAsApplied(route.id, e)}
-                            className="text-xs px-2 py-1 text-green-600 hover:bg-green-50 rounded"
+                            className="btn-ghost btn-sm max-sm:h-11"
                           >
                             Uygula
                           </button>
-                        )}
-                      </div>
-
-                      {/* Metrics Grid */}
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="bg-white rounded p-2">
-                          <div className="flex items-center gap-1 text-gray-600 mb-0.5">
-                            <RouteIcon className="w-3 h-3" />
-                            <span className="text-xs">Mesafe</span>
-                          </div>
-                          <div className="text-sm font-semibold text-gray-900">
-                            {(route.optimizedDistance / 1000).toFixed(1)} km
-                          </div>
-                          {route.distanceSavingsPercent && route.distanceSavingsPercent > 0 && (
-                            <div className="text-xs text-green-600 flex items-center gap-0.5">
-                              <TrendingDown className="w-3 h-3" />
-                              {route.distanceSavingsPercent.toFixed(0)}%
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="bg-white rounded p-2">
-                          <div className="flex items-center gap-1 text-gray-600 mb-0.5">
-                            <Clock className="w-3 h-3" />
-                            <span className="text-xs">Süre</span>
-                          </div>
-                          <div className="text-sm font-semibold text-gray-900">
-                            {route.optimizedTime.toFixed(0)} dk
-                          </div>
-                          {route.timeSavingsPercent && route.timeSavingsPercent > 0 && (
-                            <div className="text-xs text-green-600 flex items-center gap-0.5">
-                              <TrendingDown className="w-3 h-3" />
-                              {route.timeSavingsPercent.toFixed(0)}%
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="bg-white rounded p-2">
-                          <div className="flex items-center gap-1 text-gray-600 mb-0.5">
-                            <Fuel className="w-3 h-3" />
-                            <span className="text-xs">Yakıt</span>
-                          </div>
-                          <div className="text-sm font-semibold text-gray-900">
-                            {route.optimizedFuelCost.toFixed(1)} L
-                          </div>
-                          {route.fuelSavingsPercent && route.fuelSavingsPercent > 0 && (
-                            <div className="text-xs text-green-600 flex items-center gap-0.5">
-                              <TrendingDown className="w-3 h-3" />
-                              {route.fuelSavingsPercent.toFixed(0)}%
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Expanded Details */}
-                      {isExpanded && !compareMode && (
-                        <div className="mt-3 pt-3 border-t border-gray-200 space-y-2">
-                          <div className="grid grid-cols-2 gap-2 text-xs">
-                            <div>
-                              <span className="text-gray-500">Algoritma:</span>
-                              <span className="ml-1 font-medium capitalize">{route.algorithm}</span>
-                            </div>
-                            <div>
-                              <span className="text-gray-500">Desen:</span>
-                              <span className="ml-1 font-medium capitalize">{route.pattern}</span>
-                            </div>
-                            <div>
-                              <span className="text-gray-500">Araç:</span>
-                              <span className="ml-1 font-medium">{route.vehicle.plateNumber}</span>
-                            </div>
-                            <div>
-                              <span className="text-gray-500">Durak Sayısı:</span>
-                              <span className="ml-1 font-medium">{route.numberOfStops}</span>
-                            </div>
-                          </div>
-
-                          {route.distanceSavings && (
-                            <div className="text-xs bg-green-50 border border-green-200 rounded p-2">
-                              <div className="font-medium text-green-800 mb-1">Tasarruf:</div>
-                              <div className="space-y-0.5 text-green-700">
-                                {route.distanceSavings > 0 && (
-                                  <div>
-                                    ↓ {(route.distanceSavings / 1000).toFixed(1)} km mesafe
-                                  </div>
-                                )}
-                                {route.timeSavings && route.timeSavings > 0 && (
-                                  <div>↓ {route.timeSavings.toFixed(0)} dakika zaman</div>
-                                )}
-                                {route.fuelSavings && route.fuelSavings > 0 && (
-                                  <div>↓ {route.fuelSavings.toFixed(1)} L yakıt</div>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </div>
+                        )
                       )}
                     </div>
                   </div>
-                </div>
+
+                  {/* Metrics */}
+                  <dl className="grid grid-cols-3 gap-2 px-4 pb-3 pt-2.5">
+                    <Metric
+                      label="Mesafe"
+                      value={num1.format(route.optimizedDistance / 1000)}
+                      unit="km"
+                      percent={route.distanceSavingsPercent}
+                    />
+                    <Metric label="Süre" value={num0.format(route.optimizedTime)} unit="dk" percent={route.timeSavingsPercent} />
+                    <Metric
+                      label="Yakıt"
+                      value={num1.format(route.optimizedFuelCost)}
+                      unit="L"
+                      percent={route.fuelSavingsPercent}
+                    />
+                  </dl>
+
+                  {/* Expanded Details */}
+                  {isExpanded && !compareMode && (
+                    <div className="mx-4 mb-3 border-t border-dashed border-navy-900 pt-2.5">
+                      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
+                        <div>
+                          <dt className="field-label mb-0">Algoritma</dt>
+                          <dd>{algorithmLabel(route.algorithm)}</dd>
+                        </div>
+                        <div>
+                          <dt className="field-label mb-0">Desen</dt>
+                          <dd className="lowercase">{route.pattern}</dd>
+                        </div>
+                        <div>
+                          <dt className="field-label mb-0">Araç</dt>
+                          <dd className="figure uppercase">{route.vehicle.plateNumber}</dd>
+                        </div>
+                        <div>
+                          <dt className="field-label mb-0">Durak Sayısı</dt>
+                          <dd className="figure">{route.numberOfStops}</dd>
+                        </div>
+                      </dl>
+
+                      {!!route.distanceSavings && (
+                        <div className="mt-2.5">
+                          <p className="field-label mb-0.5">Tasarruf</p>
+                          <ul className="space-y-0.5 text-sm text-stock-700">
+                            {route.distanceSavings > 0 && (
+                              <li>
+                                <span className="figure">{num1.format(route.distanceSavings / 1000)}</span> km mesafe
+                              </li>
+                            )}
+                            {!!route.timeSavings && route.timeSavings > 0 && (
+                              <li>
+                                <span className="figure">{num0.format(route.timeSavings)}</span> dakika zaman
+                              </li>
+                            )}
+                            {!!route.fuelSavings && route.fuelSavings > 0 && (
+                              <li>
+                                <span className="figure">{num1.format(route.fuelSavings)}</span> L yakıt
+                              </li>
+                            )}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </li>
               )
             })}
-          </div>
+          </ul>
         )}
       </div>
     </div>
@@ -384,6 +361,38 @@ export function RouteComparisonModal({
   onClose,
   onSelectRoute,
 }: RouteComparisonModalProps) {
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+
+  // Focus the dialog on open, return focus to the opener on close
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null
+    closeRef.current?.focus()
+    return () => opener?.focus?.()
+  }, [])
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation()
+      onClose()
+      return
+    }
+    if (e.key !== 'Tab' || !dialogRef.current) return
+    const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])'
+    )
+    if (focusables.length === 0) return
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault()
+      last.focus()
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault()
+      first.focus()
+    }
+  }
+
   if (routes.length === 0) return null
 
   // Calculate best route for each metric
@@ -397,191 +406,138 @@ export function RouteComparisonModal({
     route.optimizedFuelCost < min.optimizedFuelCost ? route : min
   )
 
-  const getBestSavings = (metric: 'distance' | 'time' | 'fuel') => {
-    return routes.reduce((max, route) => {
-      const percent =
-        metric === 'distance'
-          ? route.distanceSavingsPercent || 0
-          : metric === 'time'
-          ? route.timeSavingsPercent || 0
-          : route.fuelSavingsPercent || 0
-      const maxPercent =
-        metric === 'distance'
-          ? max.distanceSavingsPercent || 0
-          : metric === 'time'
-          ? max.timeSavingsPercent || 0
-          : max.fuelSavingsPercent || 0
-      return percent > maxPercent ? route : max
-    })
-  }
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-lg shadow-xl max-w-4xl w-full max-h-[90vh] overflow-hidden flex flex-col">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/60 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="route-compare-title"
+        onKeyDown={handleKeyDown}
+        className="coupon flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden shadow-xl"
+      >
         {/* Header */}
-        <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+        <div className="coupon-head">
           <div>
-            <h2 className="text-xl font-bold text-gray-900">Rota Karşılaştırması</h2>
-            <p className="text-sm text-gray-500 mt-1">{routes.length} rota karşılaştırılıyor</p>
+            <h2 id="route-compare-title">Rota Karşılaştırması</h2>
+            <p className="mt-0.5 text-sm text-stock-600">
+              <span className="figure">{routes.length}</span> rota karşılaştırılıyor
+            </p>
           </div>
           <button
+            ref={closeRef}
             onClick={onClose}
-            className="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100"
+            className="inline-flex h-11 w-11 items-center justify-center text-navy-700 hover:bg-navy-50 hover:text-navy-900"
+            aria-label="Karşılaştırmayı kapat"
           >
-            ✕
+            <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto p-6">
-          {/* Summary Cards */}
-          <div className="grid grid-cols-3 gap-4 mb-6">
-            <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-              <div className="flex items-center gap-2 text-blue-700 mb-2">
-                <RouteIcon className="w-5 h-5" />
-                <span className="font-medium">En Kısa Mesafe</span>
+        <div className="flex-1 overflow-y-auto">
+          {/* Best-of strip */}
+          <div className="grid grid-cols-1 border-b border-navy-900 sm:grid-cols-3">
+            {[
+              { key: 'd', title: 'En Kısa Mesafe', value: num1.format(bestDistance.optimizedDistance / 1000), unit: 'km', algo: bestDistance.algorithm },
+              { key: 't', title: 'En Hızlı Süre', value: num0.format(bestTime.optimizedTime), unit: 'dk', algo: bestTime.algorithm },
+              { key: 'f', title: 'En Az Yakıt', value: num1.format(bestFuel.optimizedFuelCost), unit: 'L', algo: bestFuel.algorithm },
+            ].map((c, i) => (
+              <div
+                key={c.key}
+                className={clsx(
+                  'relative px-5 py-4',
+                  i > 0 && 'border-t border-dashed border-navy-900 sm:border-l sm:border-t-0 sm:notched'
+                )}
+              >
+                <h3 className="label-caps">{c.title}</h3>
+                <p className="mt-1 text-stock-600">
+                  <span className="figure text-[36px] leading-none">{c.value}</span> {c.unit}
+                </p>
+                <p className="mt-1 text-sm text-stock-600">{algorithmLabel(c.algo)} algoritması</p>
               </div>
-              <div className="text-2xl font-bold text-blue-900">
-                {(bestDistance.optimizedDistance / 1000).toFixed(1)} km
-              </div>
-              <div className="text-sm text-blue-700 mt-1 capitalize">
-                {bestDistance.algorithm} algoritması
-              </div>
-            </div>
-
-            <div className="bg-purple-50 border border-purple-200 rounded-lg p-4">
-              <div className="flex items-center gap-2 text-purple-700 mb-2">
-                <Clock className="w-5 h-5" />
-                <span className="font-medium">En Hızlı Süre</span>
-              </div>
-              <div className="text-2xl font-bold text-purple-900">
-                {bestTime.optimizedTime.toFixed(0)} dk
-              </div>
-              <div className="text-sm text-purple-700 mt-1 capitalize">
-                {bestTime.algorithm} algoritması
-              </div>
-            </div>
-
-            <div className="bg-green-50 border border-green-200 rounded-lg p-4">
-              <div className="flex items-center gap-2 text-green-700 mb-2">
-                <Fuel className="w-5 h-5" />
-                <span className="font-medium">En Az Yakıt</span>
-              </div>
-              <div className="text-2xl font-bold text-green-900">
-                {bestFuel.optimizedFuelCost.toFixed(1)} L
-              </div>
-              <div className="text-sm text-green-700 mt-1 capitalize">
-                {bestFuel.algorithm} algoritması
-              </div>
-            </div>
+            ))}
           </div>
 
           {/* Detailed Comparison Table */}
           <div className="overflow-x-auto">
-            <table className="w-full border border-gray-200 rounded-lg">
-              <thead className="bg-gray-50">
+            <table className="table-ruled">
+              <thead>
                 <tr>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-700 uppercase">
-                    Algoritma
-                  </th>
-                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-700 uppercase">
-                    Durak
-                  </th>
-                  <th className="px-4 py-3 text-right text-xs font-medium text-gray-700 uppercase">
-                    Mesafe
-                  </th>
-                  <th className="px-4 py-3 text-right text-xs font-medium text-gray-700 uppercase">
-                    Süre
-                  </th>
-                  <th className="px-4 py-3 text-right text-xs font-medium text-gray-700 uppercase">
-                    Yakıt
-                  </th>
-                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-700 uppercase">
-                    Tasarruf
-                  </th>
-                  <th className="px-4 py-3 text-center text-xs font-medium text-gray-700 uppercase">
-                    Aksiyon
-                  </th>
+                  <th scope="col">Algoritma</th>
+                  <th scope="col" className="text-right">Durak</th>
+                  <th scope="col" className="text-right">Mesafe</th>
+                  <th scope="col" className="text-right">Süre</th>
+                  <th scope="col" className="text-right">Yakıt</th>
+                  <th scope="col">Tasarruf</th>
+                  <th scope="col"><span className="sr-only">Aksiyon</span></th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-200">
+              <tbody>
                 {routes.map((route) => (
-                  <tr key={route.id} className="hover:bg-gray-50">
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium capitalize">{route.algorithm}</span>
-                        {route.isApplied && (
-                          <span className="px-2 py-0.5 text-xs bg-green-100 text-green-700 rounded-full">
-                            Uygulandı
-                          </span>
-                        )}
+                  <tr key={route.id}>
+                    <td>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>{algorithmLabel(route.algorithm)}</span>
+                        {route.isApplied && <Stamp tone="green">Uygulandı</Stamp>}
                       </div>
-                      <div className="text-xs text-gray-500">
-                        {formatDistanceToNow(new Date(route.createdAt), {
-                          addSuffix: true,
-                          locale: tr,
-                        })}
-                      </div>
+                      <div className="text-sm text-stock-600">{ago(route.createdAt)}</div>
                     </td>
-                    <td className="px-4 py-3 text-sm">{route.numberOfStops}</td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="text-sm font-medium">
-                        {(route.optimizedDistance / 1000).toFixed(1)} km
-                      </div>
-                      {route.id === bestDistance.id && (
-                        <div className="text-xs text-blue-600 font-medium">En iyi</div>
-                      )}
+                    <td className="text-right">
+                      <span className="figure">{route.numberOfStops}</span>
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="text-sm font-medium">
-                        {route.optimizedTime.toFixed(0)} dk
-                      </div>
-                      {route.id === bestTime.id && (
-                        <div className="text-xs text-purple-600 font-medium">En iyi</div>
-                      )}
+                    <td className="whitespace-nowrap text-right">
+                      <span className="figure">{num1.format(route.optimizedDistance / 1000)}</span> km
+                      {route.id === bestDistance.id && <Stamp tone="carbon" className="ml-2">En iyi</Stamp>}
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="text-sm font-medium">
-                        {route.optimizedFuelCost.toFixed(1)} L
-                      </div>
-                      {route.id === bestFuel.id && (
-                        <div className="text-xs text-green-600 font-medium">En iyi</div>
-                      )}
+                    <td className="whitespace-nowrap text-right">
+                      <span className="figure">{num0.format(route.optimizedTime)}</span> dk
+                      {route.id === bestTime.id && <Stamp tone="carbon" className="ml-2">En iyi</Stamp>}
                     </td>
-                    <td className="px-4 py-3 text-center">
+                    <td className="whitespace-nowrap text-right">
+                      <span className="figure">{num1.format(route.optimizedFuelCost)}</span> L
+                      {route.id === bestFuel.id && <Stamp tone="carbon" className="ml-2">En iyi</Stamp>}
+                    </td>
+                    <td className="whitespace-nowrap text-sm">
                       {(route.distanceSavingsPercent || 0) > 0 ||
                       (route.timeSavingsPercent || 0) > 0 ||
                       (route.fuelSavingsPercent || 0) > 0 ? (
-                        <div className="text-xs space-y-0.5">
+                        <ul className="space-y-0.5">
                           {(route.distanceSavingsPercent || 0) > 0 && (
-                            <div className="text-blue-600">
-                              ↓{route.distanceSavingsPercent?.toFixed(0)}% mesafe
-                            </div>
+                            <li>
+                              <span className="figure">%{num0.format(route.distanceSavingsPercent!)}</span> mesafe
+                            </li>
                           )}
                           {(route.timeSavingsPercent || 0) > 0 && (
-                            <div className="text-purple-600">
-                              ↓{route.timeSavingsPercent?.toFixed(0)}% süre
-                            </div>
+                            <li>
+                              <span className="figure">%{num0.format(route.timeSavingsPercent!)}</span> süre
+                            </li>
                           )}
                           {(route.fuelSavingsPercent || 0) > 0 && (
-                            <div className="text-green-600">
-                              ↓{route.fuelSavingsPercent?.toFixed(0)}% yakıt
-                            </div>
+                            <li>
+                              <span className="figure">%{num0.format(route.fuelSavingsPercent!)}</span> yakıt
+                            </li>
                           )}
-                        </div>
+                        </ul>
                       ) : (
-                        <span className="text-gray-400 text-xs">-</span>
+                        <span className="text-stock-600">-</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-center">
+                    <td className="text-right">
                       <button
                         onClick={() => {
                           onSelectRoute?.(route)
                           onClose()
                         }}
-                        className="px-3 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 rounded"
+                        className="btn-ghost btn-sm"
                       >
-                        <Eye className="w-3 h-3 inline mr-1" />
+                        <Eye className="h-4 w-4" aria-hidden="true" />
                         Görüntüle
                       </button>
                     </td>
@@ -591,29 +547,23 @@ export function RouteComparisonModal({
             </table>
           </div>
 
-          {/* Recommendation */}
-          <div className="mt-6 p-4 bg-yellow-50 border border-yellow-200 rounded-lg">
-            <div className="flex items-start gap-3">
-              <div className="text-yellow-600 mt-0.5">💡</div>
-              <div>
-                <div className="font-medium text-yellow-900 mb-1">Öneri</div>
-                <div className="text-sm text-yellow-800">
-                  {bestDistance.id === bestTime.id && bestTime.id === bestFuel.id ? (
-                    <>
-                      <strong className="capitalize">{bestDistance.algorithm}</strong> algoritması tüm
-                      metriklerde en iyi sonucu verdi. Bu rotayı kullanmanızı öneririz.
-                    </>
-                  ) : (
-                    <>
-                      Farklı algoritmalar farklı metriklerde öne çıkıyor. Yakıt tasarrufu için{' '}
-                      <strong className="capitalize">{bestFuel.algorithm}</strong>, hız için{' '}
-                      <strong className="capitalize">{bestTime.algorithm}</strong> algoritmasını tercih
-                      edebilirsiniz.
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
+          {/* Recommendation, computed from the rows above */}
+          <div className="border-t border-navy-900 px-5 py-4">
+            <h3 className="label-caps mb-1">Öneri</h3>
+            <p className="max-w-[70ch] text-[15px] text-navy-900">
+              {bestDistance.id === bestTime.id && bestTime.id === bestFuel.id ? (
+                <>
+                  <strong>{algorithmLabel(bestDistance.algorithm)}</strong> algoritması tüm metriklerde en iyi
+                  sonucu verdi. Bu rotayı kullanmanızı öneririz.
+                </>
+              ) : (
+                <>
+                  Farklı algoritmalar farklı metriklerde öne çıkıyor. Yakıt tasarrufu için{' '}
+                  <strong>{algorithmLabel(bestFuel.algorithm)}</strong>, hız için{' '}
+                  <strong>{algorithmLabel(bestTime.algorithm)}</strong> algoritmasını tercih edebilirsiniz.
+                </>
+              )}
+            </p>
           </div>
         </div>
       </div>

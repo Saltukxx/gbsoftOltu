@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
-import { AlertTriangle, RefreshCw, Home, Bug } from 'lucide-react';
+import { RefreshCw, Home } from 'lucide-react';
+import { Stamp } from '@/components/ui/Coupon';
 
 interface Props {
   children: ReactNode;
@@ -62,29 +63,15 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   private reportError = (error: Error, errorInfo: ErrorInfo) => {
-    // In production, send to error monitoring service
-    if (process.env.NODE_ENV === 'production') {
-      // Example: Sentry.captureException(error, { extra: errorInfo });
-      
-      // For now, we'll log to console and could send to our backend
-      fetch('/api/errors', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          message: error.message,
-          stack: error.stack,
-          componentStack: errorInfo.componentStack,
-          errorId: this.state.errorId,
-          url: window.location.href,
-          userAgent: navigator.userAgent,
-          timestamp: new Date().toISOString(),
-        }),
-      }).catch((reportingError) => {
-        console.error('Failed to report error:', reportingError);
-      });
-    }
+    // No error-collection endpoint exists on the backend: log to the console only
+    console.error('UI error', {
+      message: error.message,
+      stack: error.stack,
+      componentStack: errorInfo.componentStack,
+      errorId: this.state.errorId,
+      url: window.location.href,
+      timestamp: new Date().toISOString(),
+    });
   };
 
   private handleRetry = () => {
@@ -153,119 +140,60 @@ export class ErrorBoundary extends Component<Props, State> {
       const isDevelopment = process.env.NODE_ENV === 'development';
 
       return (
-        <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-          <div className="max-w-2xl w-full">
-            <div className="bg-white rounded-lg shadow-lg p-8">
-              {/* Error Icon */}
-              <div className="flex justify-center mb-6">
-                <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center">
-                  <AlertTriangle className="w-8 h-8 text-red-600" />
-                </div>
-              </div>
+        <div role="alert" className="flex min-h-[60vh] items-center justify-center px-4 py-6">
+          <section className="coupon w-full max-w-xl p-5 sm:p-7">
+            <Stamp tone="red" tilt size="lg" className="mb-4">
+              Hata
+            </Stamp>
+            <h1 className="font-cond font-extrabold uppercase text-2xl leading-tight">Bir Hata Oluştu</h1>
+            <p className="mt-1.5 text-stock-700">{suggestion}</p>
 
-              {/* Error Title */}
-              <div className="text-center mb-6">
-                <h1 className="text-2xl font-bold text-gray-900 mb-2">
-                  Bir Hata Oluştu
-                </h1>
-                <p className="text-gray-600">
-                  {suggestion}
-                </p>
-              </div>
-
-              {/* Error Details (Development) */}
-              {isDevelopment && (
-                <div className="mb-6 p-4 bg-gray-50 rounded-lg">
-                  <details>
-                    <summary className="cursor-pointer font-medium text-gray-700 mb-2">
-                      <Bug className="w-4 h-4 inline mr-1" />
-                      Teknik Detaylar (Geliştirme)
-                    </summary>
-                    <div className="mt-2 space-y-2 text-sm">
-                      <div>
-                        <strong>Hata ID:</strong> {this.state.errorId}
-                      </div>
-                      <div>
-                        <strong>Mesaj:</strong> {this.state.error.message}
-                      </div>
-                      <div>
-                        <strong>Kategori:</strong> {errorCategory}
-                      </div>
-                      {this.state.error.stack && (
-                        <div>
-                          <strong>Stack Trace:</strong>
-                          <pre className="mt-1 p-2 bg-white rounded text-xs overflow-x-auto">
-                            {this.state.error.stack}
-                          </pre>
-                        </div>
-                      )}
-                      {this.state.errorInfo?.componentStack && (
-                        <div>
-                          <strong>Component Stack:</strong>
-                          <pre className="mt-1 p-2 bg-white rounded text-xs overflow-x-auto">
-                            {this.state.errorInfo.componentStack}
-                          </pre>
-                        </div>
-                      )}
-                    </div>
-                  </details>
-                </div>
-              )}
-
-              {/* Error ID for Production */}
-              {!isDevelopment && (
-                <div className="mb-6 p-3 bg-gray-50 rounded-lg">
-                  <p className="text-sm text-gray-600">
-                    <strong>Hata ID:</strong> {this.state.errorId}
-                  </p>
-                  <p className="text-xs text-gray-500 mt-1">
-                    Destek ekibi ile iletişime geçerken bu ID'yi paylaşın.
-                  </p>
-                </div>
-              )}
-
-              {/* Action Buttons */}
-              <div className="flex flex-col sm:flex-row gap-3 justify-center">
-                <button
-                  onClick={this.handleRetry}
-                  className="btn btn-primary"
-                >
-                  <RefreshCw className="w-4 h-4 mr-2" />
-                  Tekrar Dene
-                </button>
-                
-                <button
-                  onClick={this.handleReload}
-                  className="btn btn-secondary"
-                >
-                  <RefreshCw className="w-4 h-4 mr-2" />
-                  Sayfayı Yenile
-                </button>
-                
-                <button
-                  onClick={this.handleGoHome}
-                  className="btn btn-secondary"
-                >
-                  <Home className="w-4 h-4 mr-2" />
-                  Ana Sayfaya Dön
-                </button>
-              </div>
-
-              {/* Help Text */}
-              <div className="mt-6 text-center">
-                <p className="text-sm text-gray-500">
-                  Sorun devam ediyorsa, lütfen{' '}
-                  <a 
-                    href="mailto:destek@oltubelediyesi.gov.tr" 
-                    className="text-blue-600 hover:text-blue-700"
-                  >
-                    destek@oltubelediyesi.gov.tr
-                  </a>
-                  {' '}adresinden bizimle iletişime geçin.
-                </p>
-              </div>
+            <div className="mt-5 border-y border-dashed border-navy-900 py-3">
+              <p className="text-sm text-stock-700">
+                <span className="field-label inline mr-2">Hata kodu</span>
+                <span className="figure text-[15px] break-all">{this.state.errorId}</span>
+              </p>
+              <p className="mt-1 text-sm text-stock-600">
+                Sorun devam ederse bu kodu yöneticinize iletin.
+              </p>
             </div>
-          </div>
+
+            {isDevelopment && (
+              <details className="mt-4 text-sm">
+                <summary className="cursor-pointer label-caps text-navy-700">
+                  Teknik ayrıntılar (geliştirme)
+                </summary>
+                <div className="mt-2 space-y-2">
+                  <p><strong>Mesaj:</strong> {this.state.error.message}</p>
+                  <p><strong>Kategori:</strong> {errorCategory}</p>
+                  {this.state.error.stack && (
+                    <pre className="p-2 border border-stock-300 bg-stock-50 text-xs overflow-x-auto">
+                      {this.state.error.stack}
+                    </pre>
+                  )}
+                  {this.state.errorInfo?.componentStack && (
+                    <pre className="p-2 border border-stock-300 bg-stock-50 text-xs overflow-x-auto">
+                      {this.state.errorInfo.componentStack}
+                    </pre>
+                  )}
+                </div>
+              </details>
+            )}
+
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+              <button type="button" onClick={this.handleRetry} className="btn-primary h-11 sm:flex-1">
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                Tekrar dene
+              </button>
+              <button type="button" onClick={this.handleReload} className="btn-secondary h-11 sm:flex-1">
+                Sayfayı yenile
+              </button>
+              <button type="button" onClick={this.handleGoHome} className="btn-ghost h-11 sm:flex-1">
+                <Home className="h-4 w-4" aria-hidden="true" />
+                Ana sayfa
+              </button>
+            </div>
+          </section>
         </div>
       );
     }
@@ -300,25 +228,6 @@ export const useErrorHandler = () => {
       timestamp: new Date().toISOString(),
     });
 
-    // Report to monitoring service
-    if (process.env.NODE_ENV === 'production') {
-      fetch('/api/errors', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          message: error.message,
-          stack: error.stack,
-          errorInfo,
-          url: window.location.href,
-          userAgent: navigator.userAgent,
-          timestamp: new Date().toISOString(),
-        }),
-      }).catch((reportingError) => {
-        console.error('Failed to report error:', reportingError);
-      });
-    }
   }, []);
 
   return { reportError };

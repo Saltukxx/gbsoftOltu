@@ -10,6 +10,8 @@ import type {
   AdjustmentInput,
   WarehouseItemsResponse,
   WarehouseTransactionsResponse,
+  AssignableUser,
+  AssignedItem,
   WarehouseFilters,
   TransactionFilters,
 } from '@/types/warehouse'
@@ -93,8 +95,18 @@ export const warehouseApi = {
   },
 
   // Get assigned items (for current user)
-  async getAssignedItems(): Promise<{ success: boolean; data: WarehouseTransaction[] }> {
-    return apiClient.get<{ success: boolean; data: WarehouseTransaction[] }>('/api/warehouse/assigned-items')
+  async getAssignedItems(): Promise<{ success: boolean; data: AssignedItem[] }> {
+    return apiClient.get<{ success: boolean; data: AssignedItem[] }>('/api/warehouse/assigned-items')
+  },
+
+  // Items currently held by the requesting user
+  async getMyItems(): Promise<{ success: boolean; data: AssignedItem[] }> {
+    return apiClient.get<{ success: boolean; data: AssignedItem[] }>('/api/warehouse/my-items')
+  },
+
+  // Users that warehouse items can be checked out to (C4)
+  async getAssignableUsers() {
+    return apiClient.get<{ success: boolean; data: AssignableUser[] }>('/api/warehouse/assignable-users')
   },
 }
 

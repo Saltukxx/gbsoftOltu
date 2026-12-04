@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react'
-import mapboxgl from 'mapbox-gl'
 
 interface RoadNetworkLayerProps {
   map: mapboxgl.Map | null
@@ -73,7 +72,7 @@ export function useRoadNetworkLayer({
       }
     }
 
-    function addRoadLayer(mapInstance: mapboxgl.Map, layerStyle: string) {
+    function addRoadLayer(mapInstance: mapboxgl.Map, layerStyle: 'all' | 'major' | 'highways') {
       // Skip if already added
       if (layerAddedRef.current) {
         // Check if layers still exist, if not re-add them
@@ -129,7 +128,7 @@ export function useRoadNetworkLayer({
                 'line-width': layerConfig.width,
                 'line-opacity': layerConfig.opacity
               },
-              filter: layerConfig.filter
+              filter: layerConfig.filter as any
             }, beforeLayer)
             
             layerIdsRef.current.push(layerId)
@@ -246,28 +245,28 @@ function getRoadLayers(style: 'all' | 'major' | 'highways') {
   const baseLayers = [
     {
       sourceLayer: 'road',
-      color: '#94a3b8',
+      color: '#98A3C0', // navy-300
       width: 1,
       opacity: 0.6,
       filter: ['match', ['get', 'class'], ['street', 'street_limited', 'primary_link', 'secondary_link', 'tertiary_link', 'trunk_link', 'service'], true, false]
     },
     {
       sourceLayer: 'road',
-      color: '#64748b',
+      color: '#6B7899', // navy-400
       width: 2,
       opacity: 0.7,
       filter: ['match', ['get', 'class'], ['tertiary', 'secondary'], true, false]
     },
     {
       sourceLayer: 'road',
-      color: '#475569',
+      color: '#4A5779', // navy-500
       width: 3,
       opacity: 0.8,
       filter: ['match', ['get', 'class'], ['primary', 'trunk'], true, false]
     },
     {
       sourceLayer: 'road',
-      color: '#334155',
+      color: '#33406A', // navy-600
       width: 4,
       opacity: 0.9,
       filter: ['==', ['get', 'class'], 'motorway']

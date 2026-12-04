@@ -89,7 +89,7 @@ export function useRouteOptimization({
     options?: OptimizationOptions
   ): Promise<OptimizedRoute | null> => {
     if (nodes.length === 0) {
-      setError('No nodes provided for optimization')
+      setError('Optimizasyon için durak noktası eklenmedi')
       return null
     }
 
@@ -135,7 +135,7 @@ export function useRouteOptimization({
 
       return null
     } catch (err: any) {
-      const errorMessage = err.response?.data?.error || err.message || 'Failed to optimize route'
+      const errorMessage = err.response?.data?.error || err.message || 'Rota optimize edilemedi'
       setError(errorMessage)
       console.error('Route optimization error:', err)
       return null

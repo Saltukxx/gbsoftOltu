@@ -1,20 +1,14 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
-import { MapPin, X, Navigation, Route as RouteIcon } from 'lucide-react'
+import { X, Navigation, Route as RouteIcon } from 'lucide-react'
 import mapboxgl from 'mapbox-gl'
 import { planRoute, formatDistance, formatDuration, type RoutePlan } from '@/utils/routePlanning'
 import { PathLayer } from '@deck.gl/layers'
-import type { Layer } from '@deck.gl/core'
 
 interface RoutePlannerProps {
   map: mapboxgl.Map | null
   enabled: boolean
   onRoutePlanned?: (route: RoutePlan) => void
   onClear?: () => void
-}
-
-interface RouteMarker {
-  id: 'start' | 'end'
-  position: [number, number]
 }
 
 /**
@@ -107,13 +101,20 @@ export function useRoutePlanner({
   ) => {
     const el = document.createElement('div')
     el.className = 'route-marker'
-    el.style.width = '32px'
-    el.style.height = '32px'
-    el.style.borderRadius = '50%'
-    el.style.backgroundColor = type === 'start' ? '#10b981' : '#ef4444'
-    el.style.border = '3px solid white'
-    el.style.boxShadow = '0 2px 4px rgba(0,0,0,0.3)'
+    // Navy start pin, carbon end pin: condensed caps letter on a square plate
+    el.style.width = '28px'
+    el.style.height = '28px'
+    el.style.borderRadius = '2px'
+    el.style.backgroundColor = type === 'start' ? '#0E1C40' : '#4B2E83'
+    el.style.border = '2px solid #FFFFFF'
+    el.style.boxShadow = '0 2px 6px rgba(14, 28, 64, 0.35)'
     el.style.cursor = 'pointer'
+    el.style.display = 'flex'
+    el.style.alignItems = 'center'
+    el.style.justifyContent = 'center'
+    el.style.color = '#FFFFFF'
+    el.style.font = '700 13px "Sofia Sans Condensed Variable", "Sofia Sans Condensed", system-ui, sans-serif'
+    el.textContent = type === 'start' ? '1' : '2'
     el.title = label
 
     const marker = new mapboxgl.Marker(el)
@@ -143,7 +144,7 @@ export function useRoutePlanner({
         data: [
           {
             path: plannedRoute.geometry.coordinates,
-            color: [59, 130, 246, 200] // Blue route
+            color: [75, 46, 131, 230] // carbon-700: planned/optimized route
           }
         ],
         getPath: (d: any) => d.path,
@@ -186,79 +187,76 @@ export function RoutePlannerUI({
 }: RoutePlannerUIProps) {
   if (!startPoint && !endPoint) {
     return (
-      <div className={`card p-4 ${className}`}>
-        <div className="flex items-center space-x-2 text-sm text-gray-600">
-          <Navigation className="w-4 h-4" />
-          <span>Haritaya tıklayarak başlangıç noktası seçin</span>
-        </div>
+      <div className={`coupon px-3 py-2.5 shadow-md ${className}`} role="status">
+        <p className="flex items-center gap-2 text-sm text-navy-900">
+          <Navigation className="h-4 w-4 shrink-0" aria-hidden="true" />
+          Haritaya tıklayarak başlangıç noktası seçin
+        </p>
       </div>
     )
   }
 
   return (
-    <div className={`card p-4 ${className}`}>
-      <div className="flex items-center justify-between mb-3">
-        <h4 className="text-sm font-medium text-gray-900 flex items-center">
-          <RouteIcon className="w-4 h-4 mr-2" />
+    <div className={`coupon shadow-md ${className}`}>
+      <div className="coupon-head py-2">
+        <h3 className="flex items-center gap-2">
+          <RouteIcon className="h-4 w-4" aria-hidden="true" />
           Rota Planlama
-        </h4>
+        </h3>
         <button
           onClick={onClear}
-          className="text-gray-400 hover:text-gray-600"
+          className="inline-flex h-8 w-8 items-center justify-center text-navy-700 hover:bg-navy-50 hover:text-navy-900"
           title="Temizle"
+          aria-label="Planlanan rotayı temizle"
         >
-          <X className="w-4 h-4" />
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
 
-      <div className="space-y-2 text-sm">
+      <div className="space-y-2 px-3 py-2.5 text-sm">
         {startPoint && (
-          <div className="flex items-center space-x-2">
-            <div className="w-3 h-3 rounded-full bg-green-500"></div>
-            <span className="text-gray-600">Başlangıç</span>
-            <span className="text-gray-400 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="h-3 w-3 bg-navy-900" aria-hidden="true" />
+            <span className="label-caps text-xs">Başlangıç</span>
+            <span className="figure text-xs">
               {startPoint[1].toFixed(6)}, {startPoint[0].toFixed(6)}
             </span>
           </div>
         )}
 
         {endPoint && (
-          <div className="flex items-center space-x-2">
-            <div className="w-3 h-3 rounded-full bg-red-500"></div>
-            <span className="text-gray-600">Bitiş</span>
-            <span className="text-gray-400 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="h-3 w-3 bg-carbon-700" aria-hidden="true" />
+            <span className="label-caps text-xs">Bitiş</span>
+            <span className="figure text-xs">
               {endPoint[1].toFixed(6)}, {endPoint[0].toFixed(6)}
             </span>
           </div>
         )}
 
         {isPlanning && (
-          <div className="text-blue-600 text-xs">Rota hesaplanıyor...</div>
+          <p className="text-xs text-navy-700" role="status">Rota hesaplanıyor...</p>
         )}
 
         {plannedRoute && !isPlanning && (
-          <div className="pt-2 border-t border-gray-200 space-y-1">
+          <dl className="space-y-1 border-t border-dashed border-navy-900 pt-2">
             <div className="flex justify-between">
-              <span className="text-gray-600">Mesafe:</span>
-              <span className="font-medium">{formatDistance(plannedRoute.distance)}</span>
+              <dt className="text-stock-600">Mesafe</dt>
+              <dd className="figure">{formatDistance(plannedRoute.distance)}</dd>
             </div>
             <div className="flex justify-between">
-              <span className="text-gray-600">Süre:</span>
-              <span className="font-medium">{formatDuration(plannedRoute.duration)}</span>
+              <dt className="text-stock-600">Süre</dt>
+              <dd className="figure">{formatDuration(plannedRoute.duration)}</dd>
             </div>
             {plannedRoute.steps.length > 0 && (
-              <div className="text-xs text-gray-500 mt-2">
-                {plannedRoute.steps.length} adım
+              <div className="flex justify-between">
+                <dt className="text-stock-600">Adım</dt>
+                <dd className="figure">{plannedRoute.steps.length}</dd>
               </div>
             )}
-          </div>
+          </dl>
         )}
       </div>
     </div>
   )
 }
-
-
-
-
-

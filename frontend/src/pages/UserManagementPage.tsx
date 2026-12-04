@@ -1,19 +1,13 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import { useAuthStore } from '@/stores/authStore'
-import {
-  Users,
-  Shield,
-  Search,
-  ChevronDown,
-  Check,
-  X,
-  AlertCircle,
-} from 'lucide-react'
+import { Search, Check, RotateCw } from 'lucide-react'
+import { Coupon, EmptyLine, PageHeader, Stamp, type StampTone } from '@/components/ui/Coupon'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
-import { RoleGuard, UserRole } from '@/components/guards/RoleGuard'
-import { LoadingSpinner, PageLoading } from '@/components/ui/LoadingStates'
+import { RoleGuard } from '@/components/guards/RoleGuard'
+import { ROUTE_ROLES } from '@/utils/roleAccess'
+import { PageLoading } from '@/components/ui/LoadingStates'
 import { useToast } from '@/components/ui/Toast'
 import type { UserRole as UserRoleType } from '@/types'
 
@@ -36,17 +30,20 @@ interface User {
 const ROLE_LABELS: Record<UserRoleType, string> = {
   PRESIDENT: 'Başkan',
   ADMIN: 'Yönetici',
-  SUPERVISOR: 'Supervisor',
+  SUPERVISOR: 'Amir',
   OPERATOR: 'Operatör',
-  MESSENGER: 'Mesajcı',
+  MESSENGER: 'Kurye',
+  DEPO_KULLANICISI: 'Depo Kullanıcısı',
 }
 
-const ROLE_COLORS: Record<UserRoleType, string> = {
-  PRESIDENT: 'bg-purple-100 text-purple-800',
-  ADMIN: 'bg-blue-100 text-blue-800',
-  SUPERVISOR: 'bg-green-100 text-green-800',
-  OPERATOR: 'bg-yellow-100 text-yellow-800',
-  MESSENGER: 'bg-gray-100 text-gray-800',
+// Roles are stamped; carbon for the two top offices, navy for the rest
+const ROLE_TONES: Record<UserRoleType, StampTone> = {
+  PRESIDENT: 'carbon',
+  ADMIN: 'carbon',
+  SUPERVISOR: 'navy',
+  OPERATOR: 'navy',
+  MESSENGER: 'navy',
+  DEPO_KULLANICISI: 'navy',
 }
 
 function UserManagementPageContent() {
@@ -89,7 +86,7 @@ function UserManagementPageContent() {
       )
       return response
     },
-    onSuccess: (data, variables) => {
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['users'] })
       toast.success('Rol güncellendi', `Kullanıcının rolü başarıyla değiştirildi`)
       setEditingUserId(null)
@@ -140,99 +137,148 @@ function UserManagementPageContent() {
 
   if (error) {
     return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div className="text-center">
-          <AlertCircle className="w-12 h-12 text-red-500 mx-auto mb-4" />
-          <p className="text-gray-600">Kullanıcılar yüklenirken bir hata oluştu</p>
-        </div>
+      <div className="coupon max-w-xl p-6">
+        <Stamp tone="red" tilt size="lg">Veri yok</Stamp>
+        <h2 className="mt-4 font-cond font-extrabold uppercase text-xl">Kullanıcılar yüklenemedi</h2>
+        <p className="mt-1 text-stock-600">Sunucuya ulaşılamadı. Bağlantınızı kontrol edip yeniden deneyin.</p>
+        <button
+          type="button"
+          onClick={() => queryClient.invalidateQueries({ queryKey: ['users'] })}
+          className="btn-secondary mt-5 h-11"
+        >
+          <RotateCw className="h-4 w-4" aria-hidden="true" />
+          Yeniden dene
+        </button>
       </div>
     )
   }
 
+  const activeCount = users.filter((u) => u.isActive).length
+
+  const actionFor = (user: User, isEditing: boolean, isSelf: boolean) =>
+    isEditing ? (
+      <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+        <button
+          type="button"
+          onClick={() => handleRoleSave(user.id)}
+          disabled={updateRoleMutation.isPending}
+          className="btn-secondary h-10"
+        >
+          <Check className="h-4 w-4" aria-hidden="true" />
+          Kaydet
+        </button>
+        <button
+          type="button"
+          onClick={handleRoleCancel}
+          disabled={updateRoleMutation.isPending}
+          className="btn-ghost h-10"
+        >
+          Vazgeç
+        </button>
+      </div>
+    ) : isSelf ? (
+      <span className="label-caps text-stock-600">Siz</span>
+    ) : (
+      <button
+        type="button"
+        onClick={() => handleRoleChange(user.id, user.role)}
+        className="btn-ghost h-10 px-3 max-sm:-ml-3"
+        aria-label={`${user.firstName} ${user.lastName} rolünü değiştir`}
+      >
+        Rol değiştir
+      </button>
+    )
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900 flex items-center">
-          <Users className="w-6 h-6 mr-2" />
-          Kullanıcı Yönetimi
-        </h1>
-        <p className="mt-1 text-sm text-gray-500">
-          Kullanıcı rollerini görüntüleyin ve yönetin
-        </p>
-      </div>
+      <PageHeader
+        title="Kullanıcılar"
+        meta={
+          <>
+            <span className="figure">{users.length}</span> kullanıcı ·{' '}
+            <span className="figure">{activeCount}</span> aktif
+          </>
+        }
+      />
 
-      {/* Search */}
-      <div className="bg-white shadow rounded-lg p-4">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-5 h-5" />
-          <input
-            type="text"
-            placeholder="Kullanıcı ara (e-posta, isim, rol, departman)..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
+      <Coupon
+        title="Kullanıcı ve roller"
+        aside={
+          searchTerm ? (
+            <span>
+              <span className="figure">{filteredUsers.length}</span> sonuç
+            </span>
+          ) : undefined
+        }
+      >
+        <div className="border-b border-dashed border-navy-900 px-4 py-3">
+          <label htmlFor="user-search" className="sr-only">
+            Kullanıcı ara
+          </label>
+          <div className="relative max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-navy-700" aria-hidden="true" />
+            <input
+              id="user-search"
+              type="search"
+              placeholder="E-posta, isim, rol veya birim ara"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="input h-11 pl-9"
+            />
+          </div>
         </div>
-      </div>
 
-      {/* Users Table */}
-      <div className="bg-white shadow rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Kullanıcı
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Departman / Pozisyon
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Rol
-                </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Durum
-                </th>
-                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  İşlemler
-                </th>
-              </tr>
-            </thead>
-            <tbody className="bg-white divide-y divide-gray-200">
-              {filteredUsers.length === 0 ? (
+        {filteredUsers.length === 0 ? (
+          <EmptyLine>{searchTerm ? 'Aramanızla eşleşen kullanıcı yok.' : 'Kayıtlı kullanıcı yok.'}</EmptyLine>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="table-ruled">
+              <thead>
                 <tr>
-                  <td colSpan={5} className="px-6 py-8 text-center text-gray-500">
-                    {searchTerm ? 'Arama sonucu bulunamadı' : 'Kullanıcı bulunamadı'}
-                  </td>
+                  <th scope="col">Kullanıcı</th>
+                  <th scope="col" className="hidden md:table-cell">Birim / Görev</th>
+                  <th scope="col">Rol</th>
+                  <th scope="col" className="hidden sm:table-cell">Durum</th>
+                  <th scope="col" className="hidden sm:table-cell text-right">İşlem</th>
                 </tr>
-              ) : (
-                filteredUsers.map((user) => (
-                  <tr key={user.id} className="hover:bg-gray-50">
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <div>
-                        <div className="text-sm font-medium text-gray-900">
+              </thead>
+              <tbody>
+                {filteredUsers.map((user) => {
+                  const isEditing = editingUserId === user.id
+                  const isSelf = user.id === currentUser?.id
+                  return (
+                    <tr key={user.id}>
+                      <td className="min-w-0">
+                        <div className="font-semibold">
                           {user.firstName} {user.lastName}
                         </div>
-                        <div className="text-sm text-gray-500">{user.email}</div>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      {user.employee ? (
-                        <div>
-                          <div className="text-sm text-gray-900">{user.employee.department}</div>
-                          <div className="text-sm text-gray-500">{user.employee.position}</div>
-                        </div>
-                      ) : (
-                        <span className="text-sm text-gray-400">-</span>
-                      )}
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      {editingUserId === user.id ? (
-                        <div className="flex items-center space-x-2">
+                        <div className="text-sm text-stock-600 [overflow-wrap:anywhere]">{user.email}</div>
+                        {user.employee && (
+                          <div className="text-sm text-stock-600 md:hidden">
+                            {user.employee.department}
+                          </div>
+                        )}
+                        {!user.isActive && (
+                          <Stamp tone="muted" className="mt-1 sm:hidden">Pasif</Stamp>
+                        )}
+                      </td>
+                      <td className="hidden md:table-cell">
+                        {user.employee ? (
+                          <>
+                            <div>{user.employee.department}</div>
+                            <div className="text-sm text-stock-600">{user.employee.position}</div>
+                          </>
+                        ) : (
+                          <span className="text-stock-600">—</span>
+                        )}
+                      </td>
+                      <td>
+                        {isEditing ? (
                           <select
                             value={selectedRole || user.role}
                             onChange={(e) => setSelectedRole(e.target.value as UserRoleType)}
-                            className="text-sm border border-gray-300 rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            className="input h-10 w-auto min-w-[9.5rem]"
+                            aria-label={`${user.firstName} ${user.lastName} için yeni rol`}
                             autoFocus
                           >
                             {Object.entries(ROLE_LABELS).map(([role, label]) => (
@@ -241,78 +287,33 @@ function UserManagementPageContent() {
                               </option>
                             ))}
                           </select>
-                          <button
-                            onClick={() => handleRoleSave(user.id)}
-                            disabled={updateRoleMutation.isPending}
-                            className="text-green-600 hover:text-green-800 disabled:opacity-50"
-                            title="Kaydet"
-                          >
-                            <Check className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={handleRoleCancel}
-                            disabled={updateRoleMutation.isPending}
-                            className="text-red-600 hover:text-red-800 disabled:opacity-50"
-                            title="İptal"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        </div>
-                      ) : (
-                        <span
-                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${ROLE_COLORS[user.role]}`}
-                        >
-                          <Shield className="w-3 h-3 mr-1" />
-                          {ROLE_LABELS[user.role]}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                          user.isActive
-                            ? 'bg-green-100 text-green-800'
-                            : 'bg-red-100 text-red-800'
-                        }`}
-                      >
-                        {user.isActive ? 'Aktif' : 'Pasif'}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                      {editingUserId !== user.id && user.id !== currentUser?.id && (
-                        <button
-                          onClick={() => handleRoleChange(user.id, user.role)}
-                          className="text-blue-600 hover:text-blue-900"
-                        >
-                          Rol Değiştir
-                        </button>
-                      )}
-                      {user.id === currentUser?.id && (
-                        <span className="text-gray-400">Siz</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Info Box */}
-      <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-        <div className="flex">
-          <AlertCircle className="w-5 h-5 text-blue-600 mr-2 flex-shrink-0 mt-0.5" />
-          <div className="text-sm text-blue-800">
-            <p className="font-medium mb-1">Önemli Notlar:</p>
-            <ul className="list-disc list-inside space-y-1">
-              <li>Rol değişikliği yapıldığında kullanıcı oturumu sonlandırılır ve yeni izinlerle tekrar giriş yapması gerekir.</li>
-              <li>Son kalan Başkan rolündeki kullanıcının rolü değiştirilemez.</li>
-              <li>Kendi rolünüzü değiştiremezsiniz.</li>
-            </ul>
+                        ) : (
+                          <Stamp tone={ROLE_TONES[user.role]}>{ROLE_LABELS[user.role]}</Stamp>
+                        )}
+                        <div className="mt-2 sm:hidden">{actionFor(user, isEditing, isSelf)}</div>
+                      </td>
+                      <td className="hidden sm:table-cell">
+                        <Stamp tone={user.isActive ? 'green' : 'muted'}>{user.isActive ? 'Aktif' : 'Pasif'}</Stamp>
+                      </td>
+                      <td className="hidden sm:table-cell text-right whitespace-nowrap">
+                        {actionFor(user, isEditing, isSelf)}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
           </div>
-        </div>
-      </div>
+        )}
+      </Coupon>
+
+      <Coupon title="Rol değişikliği hakkında" bodyClassName="px-4 py-3">
+        <ul className="space-y-1.5 text-[15px] text-stock-700">
+          <li>Rolü değiştirilen kullanıcının oturumu kapanır; yeni yetkileriyle yeniden giriş yapması gerekir.</li>
+          <li>Son kalan Başkan rolündeki kullanıcının rolü değiştirilemez.</li>
+          <li>Kendi rolünüzü değiştiremezsiniz.</li>
+        </ul>
+      </Coupon>
     </div>
   )
 }
@@ -320,7 +321,7 @@ function UserManagementPageContent() {
 export default function UserManagementPage() {
   return (
     <ErrorBoundary>
-      <RoleGuard requiredRole={UserRole.PRESIDENT}>
+      <RoleGuard requiredRole={ROUTE_ROLES.users}>
         <UserManagementPageContent />
       </RoleGuard>
     </ErrorBoundary>

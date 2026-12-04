@@ -1,129 +1,114 @@
-import axios, { AxiosInstance, AxiosRequestConfig } from 'axios'
+import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios'
 import { useAuthStore } from '@/stores/authStore'
+
+// Default to a relative base URL so the Vite dev proxy (/api -> backend) is used.
+// Set VITE_API_URL to call the backend directly (e.g. in production builds).
+export const API_BASE_URL: string = import.meta.env.VITE_API_URL || ''
+
+// Endpoints for which a 401 must NOT trigger a token refresh
+const NO_REFRESH_URLS = ['/auth/refresh', '/auth/login', '/auth/logout']
 
 class ApiClient {
   private client: AxiosInstance
-  private csrfToken: string | null = null
+  // Single-flight refresh: concurrent 401s share one refresh request
+  private refreshPromise: Promise<string | null> | null = null
 
   constructor() {
     this.client = axios.create({
-      baseURL: import.meta.env.VITE_API_URL || 'http://localhost:3001',
+      baseURL: API_BASE_URL,
       timeout: 30000,
       headers: {
         'Content-Type': 'application/json',
       },
-      withCredentials: true, // Required for CSRF token cookies
     })
 
     this.setupInterceptors()
-    this.fetchCsrfToken() // Fetch CSRF token on initialization
   }
 
-  // Fetch CSRF token from server
-  private async fetchCsrfToken() {
-    try {
-      const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:3001'}/csrf-token`, {
-        credentials: 'include',
-      })
-      const data = await response.json()
-      if (data.success && data.csrfToken) {
-        this.csrfToken = data.csrfToken
+  private refreshAccessToken(): Promise<string | null> {
+    if (!this.refreshPromise) {
+      this.refreshPromise = useAuthStore
+        .getState()
+        .refreshAuth()
+        .then(() => useAuthStore.getState().accessToken)
+        .finally(() => {
+          this.refreshPromise = null
+        })
+    }
+    return this.refreshPromise
+  }
+
+  // Backend may rotate tokens transparently and send them back as headers (C8)
+  private storeRotatedTokens(response: AxiosResponse | undefined) {
+    const headers = response?.headers as Record<string, any> | undefined
+    if (!headers) return
+    const newAccess = headers['x-new-access-token']
+    const newRefresh = headers['x-new-refresh-token']
+    if (newAccess) {
+      const state = useAuthStore.getState()
+      if (state.isAuthenticated) {
+        useAuthStore.setState({
+          accessToken: newAccess,
+          refreshToken: newRefresh || state.refreshToken,
+        })
       }
-    } catch (error) {
-      console.warn('Failed to fetch CSRF token:', error)
-      // CSRF token fetch failure is not critical for API endpoints using Bearer tokens
     }
   }
 
   private setupInterceptors() {
-    // Request interceptor - add auth token and CSRF token
+    // Request interceptor - add auth token
     this.client.interceptors.request.use(
-      async (config) => {
+      (config) => {
         const token = useAuthStore.getState().accessToken
         if (token) {
           config.headers.Authorization = `Bearer ${token}`
         }
-
-        // Add CSRF token for state-changing requests
-        // Note: API endpoints use Bearer tokens, so CSRF is not strictly required,
-        // but we add it for defense in depth and for any non-Bearer endpoints
-        if (['post', 'put', 'patch', 'delete'].includes(config.method?.toLowerCase() || '')) {
-          // Refresh CSRF token if not available
-          if (!this.csrfToken) {
-            await this.fetchCsrfToken()
-          }
-          if (this.csrfToken) {
-            config.headers['X-CSRF-Token'] = this.csrfToken
-          }
-        }
-
         return config
       },
       (error) => Promise.reject(error)
     )
 
-    // Response interceptor - handle auth errors
+    // Response interceptor - token rotation headers and auth errors
     this.client.interceptors.response.use(
-      (response) => response,
+      (response) => {
+        this.storeRotatedTokens(response)
+        return response
+      },
       async (error) => {
         const originalRequest = error.config
 
-        // Enhanced error logging
-        if (error.config?.url?.includes('/auth/login')) {
-          console.error('Login API error:', {
-            message: error.message,
-            status: error.response?.status,
-            statusText: error.response?.statusText,
-            data: error.response?.data,
-            code: error.code,
-          })
-        }
-
         // Handle network errors (backend not reachable)
         if (!error.response) {
-          console.error('Network error - backend may not be running:', {
+          console.error('Network error - backend may not be reachable:', {
             url: error.config?.url,
             baseURL: error.config?.baseURL,
             message: error.message,
             code: error.code,
           })
-          return Promise.reject(new Error('Backend server is not reachable. Please ensure the backend is running on http://localhost:3001'))
+          return Promise.reject(new Error('Sunucuya ulaşılamıyor. Lütfen bağlantınızı kontrol edin.'))
         }
 
-        // Prevent infinite loop if refresh endpoint itself returns 401
-        if (originalRequest.url?.includes("/auth/refresh")) {
+        this.storeRotatedTokens(error.response)
+
+        const url: string = originalRequest?.url || ''
+        if (NO_REFRESH_URLS.some((u) => url.includes(u))) {
           return Promise.reject(error)
         }
 
-        if (error.response?.status === 401 && !originalRequest._retry) {
+        if (error.response.status === 401 && originalRequest && !originalRequest._retry) {
           originalRequest._retry = true
 
           try {
-            await useAuthStore.getState().refreshAuth()
-            const newToken = useAuthStore.getState().accessToken
+            const newToken = await this.refreshAccessToken()
+            if (!newToken) throw new Error('Token refresh failed')
             originalRequest.headers.Authorization = `Bearer ${newToken}`
-            
-            // Refresh CSRF token after re-authentication
-            await this.fetchCsrfToken()
-            if (this.csrfToken && ['post', 'put', 'patch', 'delete'].includes(originalRequest.method?.toLowerCase() || '')) {
-              originalRequest.headers['X-CSRF-Token'] = this.csrfToken
-            }
-            
             return this.client(originalRequest)
           } catch (refreshError) {
-            useAuthStore.getState().logout()
-            window.location.href = '/login'
+            // refreshAuth already logged the user out
+            if (window.location.pathname !== '/login') {
+              window.location.href = '/login'
+            }
             return Promise.reject(refreshError)
-          }
-        }
-
-        // Handle CSRF token errors (403)
-        if (error.response?.status === 403 && error.response?.data?.code === 'CSRF_TOKEN_INVALID') {
-          // Refresh CSRF token and retry
-          await this.fetchCsrfToken()
-          if (this.csrfToken && originalRequest.headers) {
-            originalRequest.headers['X-CSRF-Token'] = this.csrfToken
-            return this.client(originalRequest)
           }
         }
 

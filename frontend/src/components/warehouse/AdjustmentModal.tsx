@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react'
-import { X } from 'lucide-react'
-import type { AdjustmentInput } from '@/types/warehouse'
+import type { AdjustmentInput, WarehouseItem } from '@/types/warehouse'
+import { VoucherModal, VoucherActions, Req } from './VoucherModal'
 
 interface AdjustmentModalProps {
   isOpen: boolean
   onClose: () => void
   onSubmit: (data: AdjustmentInput) => Promise<void>
   currentQuantity: number
+  item?: WarehouseItem | null
 }
 
 export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
@@ -14,6 +15,7 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
   onClose,
   onSubmit,
   currentQuantity,
+  item,
 }) => {
   const [newQuantity, setNewQuantity] = useState(currentQuantity)
   const [notes, setNotes] = useState('')
@@ -45,88 +47,73 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
     }
   }
 
-  if (!isOpen) return null
-
   const difference = newQuantity - currentQuantity
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-lg shadow-xl max-w-md w-full">
-        <div className="p-6 border-b border-gray-200 flex items-center justify-between">
-          <h2 className="text-2xl font-bold text-gray-900">Miktar Düzeltmesi</h2>
-          <button
-            onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 transition-colors"
-          >
-            <X className="w-6 h-6" />
-          </button>
-        </div>
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Mevcut Miktar
-            </label>
-            <input
-              type="number"
-              value={currentQuantity}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md bg-gray-50"
-              disabled
-            />
+    <VoucherModal isOpen={isOpen} onClose={onClose} title="Sayım düzeltme" item={item}>
+      <form onSubmit={handleSubmit}>
+        <div className="space-y-4 px-4 py-4">
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="adjust-current" className="field-label">
+                Kayıtlı miktar
+              </label>
+              <input id="adjust-current" type="number" value={currentQuantity} className="input h-11 font-cond font-bold text-lg text-carbon-700 tabular-nums" disabled />
+            </div>
+            <div>
+              <label htmlFor="adjust-new" className="field-label">
+                Sayılan miktar<Req />
+              </label>
+              <input
+                id="adjust-new"
+                type="number"
+                inputMode="numeric"
+                value={newQuantity}
+                onChange={(e) => setNewQuantity(parseInt(e.target.value) || 0)}
+                className="input h-11 font-cond font-bold text-lg text-carbon-700 tabular-nums"
+                min={0}
+                aria-describedby="adjust-diff"
+                required
+              />
+            </div>
           </div>
+          <p id="adjust-diff" className="text-sm text-stock-700" aria-live="polite">
+            Fark:{' '}
+            <span className={`figure text-base ${difference < 0 ? 'text-stamp-600' : ''}`}>
+              {difference > 0 ? '+' : ''}
+              {difference}
+            </span>
+          </p>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Yeni Miktar <span className="text-red-500">*</span>
-            </label>
-            <input
-              type="number"
-              value={newQuantity}
-              onChange={(e) => setNewQuantity(parseInt(e.target.value) || 0)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-              min={0}
-              required
-            />
-            {difference !== 0 && (
-              <p className={`text-xs mt-1 ${difference > 0 ? 'text-green-600' : 'text-red-600'}`}>
-                {difference > 0 ? '+' : ''}{difference} değişiklik
-              </p>
-            )}
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Notlar <span className="text-red-500">*</span>
+            <label htmlFor="adjust-notes" className="field-label">
+              Düzeltme nedeni<Req />
             </label>
             <textarea
+              id="adjust-notes"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="input h-auto min-h-[5rem]"
               rows={3}
               required
-              placeholder="Düzeltme nedeni..."
+              placeholder="Örn. aylık sayımda eksik çıktı"
             />
           </div>
+        </div>
 
-          <div className="flex justify-end space-x-3 pt-4 border-t border-gray-200">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-gray-700 bg-gray-100 rounded-md hover:bg-gray-200 transition-colors"
-              disabled={isSubmitting}
-            >
-              İptal
-            </button>
-            <button
-              type="submit"
-              className="px-4 py-2 text-white bg-orange-600 rounded-md hover:bg-orange-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              disabled={isSubmitting || newQuantity < 0 || !notes.trim()}
-            >
-              {isSubmitting ? 'İşleniyor...' : 'Düzelt'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        <VoucherActions>
+          <button type="button" onClick={onClose} className="btn-ghost h-11" disabled={isSubmitting}>
+            İptal
+          </button>
+          <button
+            type="submit"
+            className="btn-primary h-11"
+            disabled={isSubmitting || newQuantity < 0 || !notes.trim()}
+          >
+            {isSubmitting ? 'İşleniyor...' : 'Düzelt'}
+          </button>
+        </VoucherActions>
+      </form>
+    </VoucherModal>
   )
 }
-

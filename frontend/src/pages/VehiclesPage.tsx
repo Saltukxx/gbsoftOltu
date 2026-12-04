@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo, useCallback, useEffect } from 'react'
+import { useState, useRef, useMemo, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import mapboxgl from 'mapbox-gl'
 import {
@@ -6,10 +6,11 @@ import {
   RefreshCw,
   MapPin,
   Maximize2,
-  AlertTriangle,
   X,
-  Navigation
+  Navigation,
+  ArrowRight
 } from 'lucide-react'
+import clsx from 'clsx'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { RoleGuard, UserRole, usePermission } from '@/components/guards/RoleGuard'
 import { PageLoading, ConnectionStatus } from '@/components/ui/LoadingStates'
@@ -23,7 +24,19 @@ import { VehicleListPanel } from '@/components/vehicles/FleetOverview/VehicleLis
 import { VehicleSummaryHeader } from '@/components/vehicles/FleetOverview/VehicleSummaryHeader'
 import { useRoutePlanner, RoutePlannerUI } from '@/components/map/RoutePlanner'
 import { fitBoundsToVehicles } from '@/utils/mapUtils'
+import { ROUTE_ROLES } from '@/utils/roleAccess'
 import type { VehicleDeckPoint, VehicleRouteSegment } from '@/types/vehicles'
+import { Coupon, PageHeader, Stamp } from '@/components/ui/Coupon'
+import {
+  Field,
+  FuelBar,
+  STATUS_STAMP,
+  fuelReading,
+  isLowFuel,
+  operatorName,
+  speedOf,
+  vehicleTypeLabel
+} from '@/components/vehicles/fleetUi'
 
 // Set Mapbox access token with validation
 const mapboxToken = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN
@@ -71,6 +84,12 @@ function VehiclesPageContent() {
     getVehicleStatus,
     getFuelLevel
   } = useVehicleLiveData()
+
+  // Vehicles with a low-fuel reading are drawn as alarms on the map
+  const alarmVehicleIds = useMemo(
+    () => new Set(vehicles.filter((v) => isLowFuel(v)).map((v) => v.id)),
+    [vehicles]
+  )
 
   // Build vehicle points and route segments from location history
   const vehicleMeta = useMemo(() => {
@@ -207,67 +226,14 @@ function VehiclesPageContent() {
     optimizationLevel: 'full' // Use Mapbox Directions API for road-following routes
   })
 
-  // Get map instance for route planner - use ref to avoid stale closures
-  const mapInstanceRef = useRef<mapboxgl.Map | null>(null)
-  
-  const getMapInstance = useCallback(() => {
-    if (mapContainerRef.current) {
-      const instance = (mapContainerRef.current as any).getMapInstance?.()
-      if (instance) {
-        mapInstanceRef.current = instance
-      }
-      return instance
-    }
-    return mapInstanceRef.current
-  }, [])
-
+  // Map instance is passed up by VehicleMapContainer via onMapReady
   const [mapInstance, setMapInstance] = useState<mapboxgl.Map | null>(null)
-  
-  // Update map instance when container becomes available or changes
-  useEffect(() => {
-    if (!mapContainerRef.current) return
-
-    // Check immediately
-    const checkMapInstance = () => {
-      const instance = getMapInstance()
-      if (instance && instance !== mapInstanceRef.current) {
-        mapInstanceRef.current = instance
-        setMapInstance(instance)
-      }
-    }
-
-    checkMapInstance()
-
-    // Listen for map instance ready event from VehicleMapContainer
-    const handleMapReady = (event: Event) => {
-      const customEvent = event as CustomEvent<{ map: mapboxgl.Map }>
-      if (customEvent.detail?.map) {
-        mapInstanceRef.current = customEvent.detail.map
-        setMapInstance(customEvent.detail.map)
-      }
-    }
-
-    mapContainerRef.current.addEventListener('mapInstanceReady', handleMapReady)
-
-    // Fallback: Poll periodically until map is available (max 5 seconds)
-    let pollCount = 0
-    const maxPolls = 50 // 5 seconds at 100ms intervals
-    const interval = setInterval(() => {
-      pollCount++
-      checkMapInstance()
-      // Stop polling once we have a map instance or after max attempts
-      if (mapInstanceRef.current || pollCount >= maxPolls) {
-        clearInterval(interval)
-      }
-    }, 100)
-
-    return () => {
-      if (mapContainerRef.current) {
-        mapContainerRef.current.removeEventListener('mapInstanceReady', handleMapReady)
-      }
-      clearInterval(interval)
-    }
-  }, [getMapInstance])
+  const mapInstanceRef = useRef<mapboxgl.Map | null>(null)
+  const handleMapReady = useCallback((instance: mapboxgl.Map | null) => {
+    mapInstanceRef.current = instance
+    setMapInstance(instance)
+  }, [])
+  const getMapInstance = useCallback(() => mapInstanceRef.current, [])
 
   const {
     startPoint,
@@ -330,30 +296,26 @@ function VehiclesPageContent() {
 
   // Fit bounds to show all vehicles
   const handleFitBounds = useCallback(() => {
-    const mapInstance = mapContainerRef.current
-      ? (mapContainerRef.current as any).getMapInstance?.()
-      : null
-    if (!mapInstance || vehiclePoints.length === 0) return
-    fitBoundsToVehicles(mapInstance, vehiclePoints)
-  }, [vehiclePoints])
+    const instance = getMapInstance()
+    if (!instance || vehiclePoints.length === 0) return
+    fitBoundsToVehicles(instance, vehiclePoints)
+  }, [vehiclePoints, getMapInstance])
 
   // Handle vehicle selection from list
   const handleVehicleSelect = useCallback(
     (vehicle: typeof vehicles[0]) => {
       setSelectedVehicle(vehicle)
-      const latest = locationHistory[vehicle.id]?.[0]
-      const mapInstance = mapContainerRef.current
-        ? (mapContainerRef.current as any).getMapInstance?.()
-        : null
-      if (mapInstance && latest) {
-        mapInstance.flyTo({
+      const latest = locationHistory[vehicle.id]?.[0] ?? vehicle.lastLocation
+      const instance = getMapInstance()
+      if (instance && latest) {
+        instance.flyTo({
           center: [latest.longitude, latest.latitude],
-          zoom: Math.max(mapInstance.getZoom(), 14),
+          zoom: Math.max(instance.getZoom(), 14),
           duration: 1000
         })
       }
     },
-    [locationHistory, setSelectedVehicle]
+    [locationHistory, setSelectedVehicle, getMapInstance]
   )
 
   const handleVehicleDeselect = useCallback(() => {
@@ -371,84 +333,84 @@ function VehiclesPageContent() {
 
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center h-64 space-y-4">
-        <AlertTriangle className="w-12 h-12 text-red-500" />
-        <div className="text-center">
-          <h3 className="text-lg font-medium text-gray-900">
-            {isServerError ? 'Sunucuya Bağlanılamıyor' : 'Veriler Yüklenemedi'}
-          </h3>
-          <p className="text-sm text-gray-500 mt-1">
-            {isServerError 
-              ? 'Sunucu çalışmıyor gibi görünüyor. Lütfen backend sunucusunun çalıştığından emin olun.'
-              : 'Araç verileri alınamadı. Lütfen tekrar deneyin.'}
-          </p>
-          {isServerError && (
-            <div className="mt-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg text-left text-sm">
-              <p className="font-medium text-yellow-800 mb-1">Çözüm önerileri:</p>
-              <ul className="list-disc list-inside text-yellow-700 space-y-1">
-                <li>Backend sunucusunu başlatın: <code className="bg-yellow-100 px-1 rounded">npm run dev</code> (backend klasöründe)</li>
-                <li>Sunucunun doğru portta çalıştığını kontrol edin</li>
-                <li>API URL'sinin doğru yapılandırıldığından emin olun</li>
-              </ul>
-            </div>
-          )}
-        </div>
-        <button onClick={() => window.location.reload()} className="btn btn-primary">
-          Sayfayı Yenile
-        </button>
+      <div className="mx-auto max-w-xl py-10">
+        <Coupon
+          title={isServerError ? 'Sunucuya Bağlanılamıyor' : 'Veriler Yüklenemedi'}
+          aside={<Stamp tone="red">Hata</Stamp>}
+        >
+          <div className="space-y-4 px-4 py-4">
+            <p className="text-[15px] text-stock-700">
+              {isServerError
+                ? 'Sunucu çalışmıyor gibi görünüyor. Lütfen backend sunucusunun çalıştığından emin olun.'
+                : 'Araç verileri alınamadı. Lütfen tekrar deneyin.'}
+            </p>
+            {isServerError && (
+              <div className="border-t border-dashed border-navy-900 pt-3 text-[15px]">
+                <p className="label-caps mb-1.5">Çözüm önerileri</p>
+                <ul className="list-disc space-y-1 pl-5 text-stock-700">
+                  <li>
+                    Backend sunucusunu başlatın: <code className="bg-stock-100 px-1">npm run dev</code> (backend klasöründe)
+                  </li>
+                  <li>Sunucunun doğru portta çalıştığını kontrol edin</li>
+                  <li>API URL&apos;sinin doğru yapılandırıldığından emin olun</li>
+                </ul>
+              </div>
+            )}
+            <button onClick={() => window.location.reload()} className="btn-primary">
+              Sayfayı Yenile
+            </button>
+          </div>
+        </Coupon>
       </div>
     )
   }
 
+  const selectedStatus = selectedVehicle ? STATUS_STAMP[getVehicleStatus(selectedVehicle).status] : null
+  const selectedFuel = fuelReading(selectedVehicle)
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {!isOnline && (
-        <div className="bg-orange-50 border border-orange-200 rounded-lg p-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center">
-              <AlertTriangle className="w-5 h-5 text-orange-600 mr-2" />
-              <span className="text-orange-800 font-medium">İnternet bağlantısı yok</span>
-              <span className="text-orange-600 ml-2">Canlı takip devre dışı</span>
-            </div>
-            <ConnectionStatus status="offline" showText={false} />
-          </div>
+        <div className="coupon flex flex-wrap items-center justify-between gap-3 px-4 py-3" role="status">
+          <p className="text-[15px]">
+            <span className="label-caps mr-2">İnternet bağlantısı yok</span>
+            <span className="text-stock-700">Canlı takip devre dışı</span>
+          </p>
+          <ConnectionStatus status="offline" showText={false} />
         </div>
       )}
 
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Araç Takibi</h1>
-          <p className="mt-1 text-sm text-gray-500">
-            Araç konumları ve telemetri verilerini canlı izleyin
-          </p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          {canViewAll && (
-            <button className="btn btn-secondary" disabled={!isOnline}>
-              <Filter className="w-4 h-4 mr-2" />
-              Filtrele
+      <PageHeader
+        title="Araç Takibi"
+        meta="Araç konumları ve telemetri verilerini canlı izleyin"
+        actions={
+          <>
+            <ConnectionStatus status={isOnline ? 'online' : 'offline'} className="mr-1" />
+            {canViewAll && (
+              <button className="btn-secondary" disabled={!isOnline}>
+                <Filter className="h-4 w-4" aria-hidden="true" />
+                Filtrele
+              </button>
+            )}
+            <button
+              className="btn-secondary"
+              onClick={() => window.location.reload()}
+              disabled={!isOnline}
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Yenile
             </button>
-          )}
-          <button
-            className="btn btn-secondary"
-            onClick={() => window.location.reload()}
-            disabled={!isOnline}
-          >
-            <RefreshCw className="w-4 h-4 mr-2" />
-            Yenile
-          </button>
-          <ConnectionStatus status={isOnline ? 'online' : 'offline'} className="ml-2" />
-        </div>
-      </div>
+          </>
+        }
+      />
 
       <VehicleSummaryHeader
         vehicles={vehicles}
         getVehicleStatus={getVehicleStatus}
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-1">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+        <div className="lg:col-span-1 min-w-0">
           <VehicleListPanel
             vehicles={vehicles}
             selectedVehicle={selectedVehicle}
@@ -461,63 +423,77 @@ function VehiclesPageContent() {
           />
         </div>
 
-        <div className="lg:col-span-2 card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-medium text-gray-900">Harita Görünümü</h3>
-            <div className="flex items-center space-x-3">
-              <button
-                onClick={() => {
-                  const mapInstance = mapContainerRef.current
-                    ? (mapContainerRef.current as any).getMapInstance?.()
-                    : null
-                  if (mapInstance) {
-                    mapInstance.flyTo({
-                      center: [41.987, 40.540],
-                      zoom: 13,
-                      duration: 1500
-                    })
-                  }
-                }}
-                className="btn btn-secondary text-sm"
-                title="Oltu'ya dön"
-              >
-                <MapPin className="w-4 h-4 mr-1" />
-                Oltu'ya Dön
-              </button>
-              {canViewAll && (
-                <>
-                  <button
-                    onClick={() => setRoutePlannerEnabled(!routePlannerEnabled)}
-                    className={`btn btn-secondary text-sm ${
-                      routePlannerEnabled ? 'bg-blue-50 border-blue-300 text-blue-700' : ''
-                    }`}
-                    title="Rota planlayıcıyı aç/kapat"
-                  >
-                    <Navigation className="w-4 h-4 mr-1" />
-                    Rota Planla
-                  </button>
-                  <button
-                    onClick={handleFitBounds}
-                    className="btn btn-secondary text-sm"
-                    title="Tüm araçları göster"
-                    disabled={vehiclePoints.length === 0}
-                  >
-                    <Maximize2 className="w-4 h-4 mr-1" />
-                    Tümünü Göster
-                  </button>
-                  <LayerToggleGroup
-                    showVehicleLayer={showVehicleLayer}
-                    showRouteLayer={showRouteLayer}
-                    showTripsLayer={showTripsLayer}
-                    showRoadNetwork={showRoadNetwork}
-                    onToggleVehicleLayer={() => updateLayerPreference('showVehicleLayer', !showVehicleLayer)}
-                    onToggleRouteLayer={() => updateLayerPreference('showRouteLayer', !showRouteLayer)}
-                    onToggleTripsLayer={() => updateLayerPreference('showTripsLayer', !showTripsLayer)}
-                    onToggleRoadNetwork={() => updateLayerPreference('showRoadNetwork', !showRoadNetwork)}
-                  />
-                </>
-              )}
-            </div>
+        <Coupon
+          title="Harita Görünümü"
+          aside={
+            <span className="hidden items-center gap-3 text-xs sm:flex" aria-hidden="true">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 bg-navy-900" /> Araç
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 bg-stamp-500" /> Alarm
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 border-2 border-carbon-700" /> Seçili
+              </span>
+            </span>
+          }
+          className="lg:col-span-2"
+        >
+          <div className="flex flex-wrap items-center gap-2 border-b border-dashed border-navy-900 px-4 py-2.5">
+            <button
+              onClick={() => {
+                const instance = getMapInstance()
+                if (instance) {
+                  instance.flyTo({
+                    center: mapCenter,
+                    zoom: 13,
+                    duration: 1500
+                  })
+                }
+              }}
+              className="btn-ghost btn-sm max-sm:h-11"
+              title="Oltu'ya dön"
+            >
+              <MapPin className="h-4 w-4" aria-hidden="true" />
+              Oltu&apos;ya Dön
+            </button>
+            {canViewAll && (
+              <>
+                <button
+                  onClick={() => setRoutePlannerEnabled(!routePlannerEnabled)}
+                  aria-pressed={routePlannerEnabled}
+                  className={clsx(
+                    'btn-sm max-sm:h-11',
+                    routePlannerEnabled ? 'btn-secondary bg-navy-900 text-white' : 'btn-ghost'
+                  )}
+                  title="Rota planlayıcıyı aç/kapat"
+                >
+                  <Navigation className="h-4 w-4" aria-hidden="true" />
+                  Rota Planla
+                </button>
+                <button
+                  onClick={handleFitBounds}
+                  className="btn-ghost btn-sm max-sm:h-11"
+                  title="Tüm araçları göster"
+                  disabled={vehiclePoints.length === 0}
+                >
+                  <Maximize2 className="h-4 w-4" aria-hidden="true" />
+                  Tümünü Göster
+                </button>
+                <LayerToggleGroup
+                  className="sm:ml-auto"
+                  showVehicleLayer={showVehicleLayer}
+                  showRouteLayer={showRouteLayer}
+                  showTripsLayer={showTripsLayer}
+                  showRoadNetwork={showRoadNetwork}
+                  onToggleVehicleLayer={() => updateLayerPreference('showVehicleLayer', !showVehicleLayer)}
+                  onToggleRouteLayer={() => updateLayerPreference('showRouteLayer', !showRouteLayer)}
+                  onToggleTripsLayer={() => updateLayerPreference('showTripsLayer', !showTripsLayer)}
+                  onToggleRoadNetwork={() => updateLayerPreference('showRoadNetwork', !showRoadNetwork)}
+                />
+              </>
+            )}
           </div>
 
           <div className="relative" ref={mapContainerRef}>
@@ -536,12 +512,14 @@ function VehiclesPageContent() {
               hoverPosition={hoverPosition}
               center={mapCenter}
               zoom={mapZoom}
-              className="h-96"
+              className="h-80 sm:h-[28rem]"
+              onMapReady={handleMapReady}
+              alarmVehicleIds={alarmVehicleIds}
             />
-            
+
             {/* Route Planner UI */}
             {routePlannerEnabled && (
-              <div className="absolute top-4 right-4 z-10 max-w-xs">
+              <div className="absolute right-3 top-3 z-10 max-w-xs">
                 <RoutePlannerUI
                   startPoint={startPoint}
                   endPoint={endPoint}
@@ -552,113 +530,101 @@ function VehiclesPageContent() {
               </div>
             )}
           </div>
-        </div>
+        </Coupon>
       </div>
 
-      {selectedVehicle && (
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-6">
-            <h3 className="text-lg font-medium text-gray-900">
-              Araç Detayları - {selectedVehicle.plateNumber}
-            </h3>
-            <div className="flex items-center gap-3">
+      {selectedVehicle && selectedStatus && (
+        <Coupon
+          title={
+            <h2 className="flex flex-wrap items-baseline gap-x-2">
+              Araç Detayları
+              <span className="figure text-lg normal-case tracking-normal">{selectedVehicle.plateNumber}</span>
+            </h2>
+          }
+          aside={
+            <>
               <button
                 onClick={() => navigate(`/vehicles/${selectedVehicle.id}`)}
-                className="btn btn-primary text-sm"
+                className="btn-primary btn-sm max-sm:h-11"
               >
                 Detaylı Görünüm
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
               <button
                 onClick={handleVehicleDeselect}
-                className="text-gray-400 hover:text-gray-600"
+                className="inline-flex h-11 w-11 items-center justify-center text-navy-700 hover:bg-navy-50 hover:text-navy-900 sm:h-8 sm:w-8"
+                aria-label="Seçimi kapat"
               >
-                <X className="w-5 h-5" />
+                <X className="h-5 w-5" aria-hidden="true" />
               </button>
-            </div>
+            </>
+          }
+        >
+          <div className="grid grid-cols-1 md:grid-cols-3">
+            <section className="px-4 py-4">
+              <h3 className="label-caps mb-3">Araç Bilgileri</h3>
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+                <Field label="Plaka">
+                  <span className="figure text-lg">{selectedVehicle.plateNumber}</span>
+                </Field>
+                <Field label="Tip">{vehicleTypeLabel(selectedVehicle.type)}</Field>
+                <Field label="Model">{selectedVehicle.model || '-'}</Field>
+                <Field label="Operatör">{operatorName(selectedVehicle) ?? 'Atanmadı'}</Field>
+              </dl>
+            </section>
+
+            <section className="border-t border-dashed border-navy-900 px-4 py-4 md:border-l md:border-t-0">
+              <h3 className="label-caps mb-3">Konum Bilgileri</h3>
+              {selectedVehicle.lastLocation ? (
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+                  <Field label="Hız">
+                    <span className="figure text-lg">{speedOf(selectedVehicle.lastLocation.speed)}</span> km/sa
+                  </Field>
+                  <Field label="Son Güncelleme">
+                    <span className="figure">
+                      {new Date(selectedVehicle.lastLocation.recordedAt).toLocaleString('tr-TR')}
+                    </span>
+                  </Field>
+                  <Field label="Koordinat" className="col-span-2">
+                    <span className="figure text-sm">
+                      {selectedVehicle.lastLocation.latitude?.toFixed(6)},{' '}
+                      {selectedVehicle.lastLocation.longitude?.toFixed(6)}
+                    </span>
+                  </Field>
+                </dl>
+              ) : (
+                <p className="text-[15px] text-stock-600">Konum bilgisi bulunamadı</p>
+              )}
+            </section>
+
+            <section className="border-t border-dashed border-navy-900 px-4 py-4 md:border-l md:border-t-0">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h3 className="label-caps">Telemetri</h3>
+                <Stamp tone={selectedStatus.tone}>{selectedStatus.label}</Stamp>
+              </div>
+              {selectedVehicle.lastTelemetry ? (
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+                  <Field label="Yakıt Seviyesi" className="col-span-2">
+                    <span className="flex items-center gap-3">
+                      <span className={clsx('figure text-lg', isLowFuel(selectedVehicle) && 'text-stamp-600')}>
+                        {selectedFuel === null ? '—' : `%${selectedFuel}`}
+                      </span>
+                      <FuelBar level={selectedFuel} className="max-w-[12rem]" />
+                      {isLowFuel(selectedVehicle) && <Stamp tone="red">Yakıt düşük</Stamp>}
+                    </span>
+                  </Field>
+                  {selectedVehicle.lastTelemetry.speed !== undefined && (
+                    <Field label="Hız">
+                      <span className="figure text-lg">{Math.round(selectedVehicle.lastTelemetry.speed)}</span> km/sa
+                    </Field>
+                  )}
+                </dl>
+              ) : (
+                <p className="text-[15px] text-stock-600">Telemetri verisi bulunamadı</p>
+              )}
+            </section>
           </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div>
-              <h4 className="text-sm font-medium text-gray-900 mb-3">Araç Bilgileri</h4>
-              <div className="space-y-2 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Plaka:</span>
-                  <span className="font-medium">{selectedVehicle.plateNumber}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Tip:</span>
-                  <span>{selectedVehicle.type}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Model:</span>
-                  <span>{selectedVehicle.model || '-'}</span>
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <h4 className="text-sm font-medium text-gray-900 mb-3">Konum Bilgileri</h4>
-              <div className="space-y-2 text-sm">
-                {selectedVehicle.lastLocation ? (
-                  <>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Hız:</span>
-                      <span>
-                        {selectedVehicle.lastLocation.speed
-                          ? Math.round(selectedVehicle.lastLocation.speed)
-                          : 0}{' '}
-                        km/h
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Son Güncelleme:</span>
-                      <span>
-                        {new Date(selectedVehicle.lastLocation.recordedAt).toLocaleString('tr-TR')}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Koordinat:</span>
-                      <span className="text-xs">
-                        {selectedVehicle.lastLocation.latitude?.toFixed(6)},{' '}
-                        {selectedVehicle.lastLocation.longitude?.toFixed(6)}
-                      </span>
-                    </div>
-                  </>
-                ) : (
-                  <p className="text-gray-500 italic">Konum bilgisi bulunamadı</p>
-                )}
-              </div>
-            </div>
-
-            <div>
-              <h4 className="text-sm font-medium text-gray-900 mb-3">Telemetri</h4>
-              <div className="space-y-2 text-sm">
-                {selectedVehicle.lastTelemetry ? (
-                  <>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Yakıt Seviyesi:</span>
-                      <span
-                        className={
-                          getFuelLevel(selectedVehicle) < 20 ? 'text-red-600 font-medium' : ''
-                        }
-                      >
-                        {getFuelLevel(selectedVehicle)}%
-                      </span>
-                    </div>
-                    {selectedVehicle.lastTelemetry.speed !== undefined && (
-                      <div className="flex justify-between">
-                        <span className="text-gray-500">Hız:</span>
-                        <span>{Math.round(selectedVehicle.lastTelemetry.speed)} km/h</span>
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <p className="text-gray-500 italic">Telemetri verisi bulunamadı</p>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+        </Coupon>
       )}
     </div>
   )
@@ -667,7 +633,7 @@ function VehiclesPageContent() {
 export default function VehiclesPage() {
   return (
     <ErrorBoundary>
-      <RoleGuard requiredRole={UserRole.MESSENGER}>
+      <RoleGuard requiredRole={ROUTE_ROLES.vehicles}>
         <VehiclesPageContent />
       </RoleGuard>
     </ErrorBoundary>

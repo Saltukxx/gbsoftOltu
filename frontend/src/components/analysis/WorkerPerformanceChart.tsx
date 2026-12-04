@@ -1,4 +1,17 @@
 import React from 'react'
+import { Coupon } from '@/components/ui/Coupon'
+import {
+  INK,
+  axisProps,
+  gridProps,
+  legendProps,
+  ChartTooltip,
+  tooltipCursor,
+  ChartPanel,
+  FigureRow,
+  NoData,
+  fmt,
+} from './chartTheme'
 import {
   BarChart,
   Bar,
@@ -8,8 +21,6 @@ import {
   Tooltip,
   Legend,
   ResponsiveContainer,
-  LineChart,
-  Line,
 } from 'recharts'
 
 interface WorkerPerformanceChartProps {
@@ -71,64 +82,54 @@ export const WorkerPerformanceChart: React.FC<WorkerPerformanceChartProps> = ({
   }))
 
   return (
-    <div className="space-y-6">
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="card p-4">
-          <div className="text-sm text-gray-500">Ortalama Tamamlanma Oranı</div>
-          <div className="text-2xl font-bold text-gray-900">
-            {averageCompletionRate.toFixed(1)}%
-          </div>
-        </div>
-        <div className="card p-4">
-          <div className="text-sm text-gray-500">Ortalama Verimlilik Skoru</div>
-          <div className="text-2xl font-bold text-gray-900">
-            {averageEfficiencyScore.toFixed(2)}
-          </div>
-        </div>
-        <div className="card p-4">
-          <div className="text-sm text-gray-500">Toplam Çalışılan Saat</div>
-          <div className="text-2xl font-bold text-gray-900">{totalHoursWorked}</div>
-        </div>
-      </div>
+    <Coupon title="Çalışan performansı">
+      <FigureRow
+        items={[
+          { label: 'Ort. tamamlanma', value: `%${fmt(averageCompletionRate, 1)}` },
+          { label: 'Ort. verim skoru', value: fmt(averageEfficiencyScore, 2) },
+          { label: 'Çalışılan saat', value: fmt(totalHoursWorked, 0), unit: 'sa' },
+        ]}
+      />
 
-      {/* Top Performers */}
-      <div className="card p-6">
-        <h3 className="text-lg font-medium text-gray-900 mb-4">
-          En İyi Performans Gösteren Çalışanlar
-        </h3>
-        <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={completionData}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="name" />
-            <YAxis />
-            <Tooltip />
-            <Legend />
-            <Bar dataKey="completionRate" fill="#10b981" name="Tamamlanma Oranı (%)" />
-            <Bar dataKey="efficiency" fill="#3b82f6" name="Verimlilik Skoru" />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2">
+        <ChartPanel title="Tamamlanma oranı en yüksek 10 çalışan (%)">
+          {completionData.length === 0 ? (
+            <NoData />
+          ) : (
+            <ResponsiveContainer width="100%" height={Math.max(200, completionData.length * 44 + 48)}>
+              <BarChart data={completionData} layout="vertical" margin={{ left: 8, right: 16 }}>
+                <CartesianGrid {...gridProps} vertical horizontal={false} />
+                <XAxis type="number" domain={[0, 100]} {...axisProps} />
+                <YAxis type="category" dataKey="name" width={84} {...axisProps} />
+                <Tooltip content={<ChartTooltip />} cursor={tooltipCursor} />
+                <Bar dataKey="completionRate" fill={INK.carbon} name="Tamamlanma (%)" barSize={16} />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </ChartPanel>
 
-      {/* Department Performance */}
-      <div className="card p-6">
-        <h3 className="text-lg font-medium text-gray-900 mb-4">
-          Departmana Göre Performans
-        </h3>
-        <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={departmentData}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="name" />
-            <YAxis yAxisId="left" />
-            <YAxis yAxisId="right" orientation="right" />
-            <Tooltip />
-            <Legend />
-            <Bar yAxisId="left" dataKey="avgCompletionRate" fill="#8b5cf6" name="Tamamlanma Oranı (%)" />
-            <Bar yAxisId="right" dataKey="totalHours" fill="#f59e0b" name="Toplam Saat" />
-          </BarChart>
-        </ResponsiveContainer>
+        <ChartPanel
+          title="Birime göre performans"
+          className="border-t border-dashed border-navy-900 lg:border-t-0 lg:border-l"
+        >
+          {departmentData.length === 0 ? (
+            <NoData />
+          ) : (
+            <ResponsiveContainer width="100%" height={300}>
+              <BarChart data={departmentData} margin={{ left: -8, right: -8 }}>
+                <CartesianGrid {...gridProps} />
+                <XAxis dataKey="name" {...axisProps} interval={0} />
+                <YAxis yAxisId="left" {...axisProps} />
+                <YAxis yAxisId="right" orientation="right" {...axisProps} />
+                <Tooltip content={<ChartTooltip />} cursor={tooltipCursor} />
+                <Legend {...legendProps} />
+                <Bar yAxisId="left" dataKey="avgCompletionRate" fill={INK.carbon} name="Tamamlanma (%)" maxBarSize={36} />
+                <Bar yAxisId="right" dataKey="totalHours" fill={INK.navy} name="Toplam saat" maxBarSize={36} />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </ChartPanel>
       </div>
-    </div>
+    </Coupon>
   )
 }
-

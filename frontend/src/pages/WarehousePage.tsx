@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Plus, Search, Filter, X } from 'lucide-react'
+import { Plus, Search, X, RotateCw, Trash2 } from 'lucide-react'
+import { PageHeader, Stamp } from '@/components/ui/Coupon'
+import { VoucherModal, VoucherActions, LOW_STOCK_THRESHOLD } from '@/components/warehouse/VoucherModal'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
-import { RoleGuard, UserRole } from '@/components/guards/RoleGuard'
-import { PageLoading } from '@/components/ui/LoadingStates'
+import { RoleGuard } from '@/components/guards/RoleGuard'
+import { ROUTE_ROLES } from '@/utils/roleAccess'
 import { useToast, useNetworkStatus } from '@/components/ui/Toast'
 import { useAuthStore } from '@/stores/authStore'
-import { apiClient } from '@/services/api'
 import { warehouseApi } from '@/services/warehouseApi'
 import { websocketService } from '@/services/websocketService'
 import { ItemList } from '@/components/warehouse/ItemList'
@@ -31,8 +32,9 @@ import type {
 import {
   WarehouseItemCategory as CategoryEnum,
   WarehouseItemCondition as ConditionEnum,
+  categoryDisplayNames,
+  conditionDisplayNames,
 } from '@/types/warehouse'
-import type { User } from '@/types'
 
 function WarehousePageContent() {
   const [searchTerm, setSearchTerm] = useState('')
@@ -57,15 +59,16 @@ function WarehousePageContent() {
   const toast = useToast()
   const { isOnline } = useNetworkStatus()
 
-  // Fetch users for checkout
+  // Users items can be checked out to (warehouse roles may not list /api/employees, C4)
   const { data: usersResponse } = useQuery({
-    queryKey: ['users'],
-    queryFn: () => apiClient.get<{ success: boolean; data: any[] }>('/api/employees'),
+    queryKey: ['warehouse-assignable-users'],
+    queryFn: () => warehouseApi.getAssignableUsers(),
+    staleTime: 5 * 60 * 1000,
     retry: 2,
+    meta: { errorTitle: 'Kullanıcı listesi alınamadı' },
   })
 
-  const users =
-    usersResponse?.data?.map((emp: any) => emp.user).filter((u: User) => u.id !== user?.id) || []
+  const users = (usersResponse?.data || []).filter((u) => u.id !== user?.id)
 
   // Build filters
   const filters: WarehouseFilters = useMemo(
@@ -112,30 +115,50 @@ function WarehousePageContent() {
 
   const itemDetail = itemDetailResponse?.data
 
+  // Outstanding checkouts, used to pick who returns an item on check-in
+  const { data: assignedItemsResponse } = useQuery({
+    queryKey: ['warehouse-assigned-items'],
+    queryFn: () => warehouseApi.getAssignedItems(),
+    enabled: showCheckinModal,
+    staleTime: 10000,
+  })
+  const checkinHolders = useMemo(
+    () => (assignedItemsResponse?.data || []).filter((entry) => entry.itemId === selectedItem?.id),
+    [assignedItemsResponse, selectedItem?.id]
+  )
+
   // WebSocket subscription
+  const toastRef = useRef(toast)
+  toastRef.current = toast
+  const userIdRef = useRef(user?.id)
+  userIdRef.current = user?.id
+
   useEffect(() => {
     if (!isOnline) return
 
+    // Own actions are already confirmed by the mutation toasts
+    const isOwn = (actorId?: string) => !!actorId && actorId === userIdRef.current
+
     const handleItemCreated = (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['warehouse-items'] })
-      toast.success('Yeni ürün eklendi', data.item.name)
+      if (!isOwn(data?.createdBy)) toastRef.current.success('Yeni ürün eklendi', data?.item?.name)
     }
 
     const handleItemUpdated = (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['warehouse-items'] })
       queryClient.invalidateQueries({ queryKey: ['warehouse-item'] })
-      toast.info('Ürün güncellendi', data.item.name)
+      if (!isOwn(data?.updatedBy)) toastRef.current.info('Ürün güncellendi', data?.item?.name)
     }
 
     const handleItemDeleted = (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['warehouse-items'] })
-      toast.info('Ürün silindi')
+      if (!isOwn(data?.deletedBy)) toastRef.current.info('Ürün silindi')
     }
 
     const handleTransactionCreated = (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['warehouse-items'] })
       queryClient.invalidateQueries({ queryKey: ['warehouse-item'] })
-      toast.success('İşlem kaydedildi')
+      if (!isOwn(data?.createdBy)) toastRef.current.success('İşlem kaydedildi')
     }
 
     websocketService.on('warehouse:item:created', handleItemCreated)
@@ -149,7 +172,7 @@ function WarehousePageContent() {
       websocketService.off('warehouse:item:deleted', handleItemDeleted)
       websocketService.off('warehouse:transaction:created', handleTransactionCreated)
     }
-  }, [isOnline, queryClient, toast])
+  }, [isOnline, queryClient])
 
   // Create item mutation
   const createItemMutation = useMutation({
@@ -201,6 +224,7 @@ function WarehousePageContent() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['warehouse-items'] })
       queryClient.invalidateQueries({ queryKey: ['warehouse-item'] })
+      queryClient.invalidateQueries({ queryKey: ['warehouse-assigned-items'] })
       toast.success('Ürün çıkışı yapıldı')
       setShowCheckoutModal(false)
       setSelectedItem(null)
@@ -217,6 +241,7 @@ function WarehousePageContent() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['warehouse-items'] })
       queryClient.invalidateQueries({ queryKey: ['warehouse-item'] })
+      queryClient.invalidateQueries({ queryKey: ['warehouse-assigned-items'] })
       toast.success('Ürün girişi yapıldı')
       setShowCheckinModal(false)
       setSelectedItem(null)
@@ -258,8 +283,9 @@ function WarehousePageContent() {
     },
   })
 
-  const handleCreate = async (data: WarehouseItemCreateInput) => {
-    await createItemMutation.mutateAsync(data)
+  const handleCreate = async (data: WarehouseItemCreateInput | WarehouseItemUpdateInput) => {
+    // ItemForm without an `item` always submits the full create payload
+    await createItemMutation.mutateAsync(data as WarehouseItemCreateInput)
   }
 
   const handleUpdate = async (data: WarehouseItemUpdateInput) => {
@@ -304,106 +330,168 @@ function WarehousePageContent() {
   const hasActiveFilters =
     searchTerm || categoryFilter !== 'all' || conditionFilter !== 'all' || locationFilter || isActiveFilter !== 'all'
 
+  const outCount = items.filter((i) => i.quantity <= 0).length
+  const lowCount = items.filter((i) => i.quantity > 0 && i.quantity < LOW_STOCK_THRESHOLD).length
+
   if (error) {
     return (
-      <div className="p-6">
-        <div className="card p-6 text-center">
-          <p className="text-red-600">Hata: {error instanceof Error ? error.message : 'Bilinmeyen hata'}</p>
-        </div>
+      <div className="coupon max-w-xl p-6">
+        <Stamp tone="red" tilt size="lg">Bağlantı yok</Stamp>
+        <h2 className="mt-4 font-cond font-extrabold uppercase text-xl">Depo listesi alınamadı</h2>
+        <p className="mt-1 text-stock-600">
+          {error instanceof Error && error.message ? `${error.message}. ` : ''}Bağlantınızı kontrol edip yeniden deneyin.
+        </p>
+        <button
+          type="button"
+          onClick={() => queryClient.invalidateQueries({ queryKey: ['warehouse-items'] })}
+          className="btn-secondary mt-5 h-11"
+        >
+          <RotateCw className="h-4 w-4" aria-hidden="true" />
+          Yeniden dene
+        </button>
       </div>
     )
   }
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-3xl font-bold text-gray-900">Depo Yönetimi</h1>
-        <button
-          onClick={() => setShowCreateModal(true)}
-          className="btn btn-primary flex items-center space-x-2"
-        >
-          <Plus className="w-5 h-5" />
-          <span>Yeni Ürün Ekle</span>
-        </button>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Depo"
+        meta={
+          items.length > 0 ? (
+            <>
+              {outCount > 0 || lowCount > 0 ? (
+                <>
+                  Bu sayfada <span className="figure">{outCount}</span> kalem tükendi,{' '}
+                  <span className="figure">{lowCount}</span> kalem az
+                  <span className="text-stock-600"> ({LOW_STOCK_THRESHOLD} adetten az)</span>
+                </>
+              ) : (
+                'Bu sayfadaki tüm kalemlerde yeterli stok var'
+              )}
+            </>
+          ) : (
+            'Stok, çıkış, iade ve transferler'
+          )
+        }
+        actions={
+          <button type="button" onClick={() => setShowCreateModal(true)} className="btn-primary h-11">
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Yeni Ürün Ekle
+          </button>
+        }
+      />
 
       {/* Filters */}
-      <div className="card p-4">
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-5 h-5" />
+      <section aria-label="Filtreler" className="coupon">
+        <div className="grid grid-cols-2 gap-3 px-4 py-3 md:grid-cols-6 xl:grid-cols-12">
+          <div className="col-span-2 md:col-span-6 xl:col-span-4">
+            <label htmlFor="wh-search" className="field-label">
+              Ara
+            </label>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-navy-700" aria-hidden="true" />
+              <input
+                id="wh-search"
+                type="search"
+                placeholder="Ürün adı veya SKU"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="input h-11 pl-9"
+              />
+            </div>
+          </div>
+
+          <div className="md:col-span-2 xl:col-span-2">
+            <label htmlFor="wh-category" className="field-label">
+              Kategori
+            </label>
+            <select
+              id="wh-category"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value as WarehouseItemCategory | 'all')}
+              className="input h-11"
+            >
+              <option value="all">Tümü</option>
+              {Object.values(CategoryEnum).map((cat) => (
+                <option key={cat} value={cat}>
+                  {categoryDisplayNames[cat]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-2 xl:col-span-2">
+            <label htmlFor="wh-condition" className="field-label">
+              Durum
+            </label>
+            <select
+              id="wh-condition"
+              value={conditionFilter}
+              onChange={(e) => setConditionFilter(e.target.value as WarehouseItemCondition | 'all')}
+              className="input h-11"
+            >
+              <option value="all">Tümü</option>
+              {Object.values(ConditionEnum).map((cond) => (
+                <option key={cond} value={cond}>
+                  {conditionDisplayNames[cond]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-2 xl:col-span-2">
+            <label htmlFor="wh-location" className="field-label">
+              Konum
+            </label>
             <input
+              id="wh-location"
               type="text"
-              placeholder="Ara..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              placeholder="Örn. Ana depo"
+              value={locationFilter}
+              onChange={(e) => setLocationFilter(e.target.value)}
+              className="input h-11"
             />
           </div>
 
-          <select
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value as WarehouseItemCategory | 'all')}
-            className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            <option value="all">Tüm Kategoriler</option>
-            {Object.values(CategoryEnum).map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={conditionFilter}
-            onChange={(e) => setConditionFilter(e.target.value as WarehouseItemCondition | 'all')}
-            className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            <option value="all">Tüm Durumlar</option>
-            {Object.values(ConditionEnum).map((cond) => (
-              <option key={cond} value={cond}>
-                {cond}
-              </option>
-            ))}
-          </select>
-
-          <input
-            type="text"
-            placeholder="Konum..."
-            value={locationFilter}
-            onChange={(e) => setLocationFilter(e.target.value)}
-            className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-
-          <div className="flex items-center space-x-2">
-            <select
-              value={isActiveFilter === 'all' ? 'all' : String(isActiveFilter)}
-              onChange={(e) =>
-                setIsActiveFilter(e.target.value === 'all' ? 'all' : e.target.value === 'true')
-              }
-              className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="all">Tümü</option>
-              <option value="true">Aktif</option>
-              <option value="false">Pasif</option>
-            </select>
-            {hasActiveFilters && (
-              <button
-                onClick={clearFilters}
-                className="p-2 text-gray-500 hover:text-gray-700"
-                title="Filtreleri Temizle"
+          <div className="md:col-span-6 xl:col-span-2">
+            <label htmlFor="wh-active" className="field-label">
+              Kayıt
+            </label>
+            <div className="flex items-center gap-2">
+              <select
+                id="wh-active"
+                value={isActiveFilter === 'all' ? 'all' : String(isActiveFilter)}
+                onChange={(e) =>
+                  setIsActiveFilter(e.target.value === 'all' ? 'all' : e.target.value === 'true')
+                }
+                className="input h-11"
               >
-                <X className="w-5 h-5" />
-              </button>
-            )}
+                <option value="all">Tümü</option>
+                <option value="true">Aktif</option>
+                <option value="false">Pasif</option>
+              </select>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="btn-ghost h-11 w-11 flex-shrink-0 px-0"
+                  title="Filtreleri temizle"
+                  aria-label="Filtreleri temizle"
+                >
+                  <X className="h-5 w-5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      </section>
 
       {/* Items List */}
       <ItemList
         items={items}
         isLoading={isLoading}
+        total={pagination?.total}
         onEdit={(item) => {
           setSelectedItem(item)
           setShowEditModal(true)
@@ -436,27 +524,30 @@ function WarehousePageContent() {
 
       {/* Pagination */}
       {pagination && pagination.totalPages > 1 && (
-        <div className="flex items-center justify-between">
-          <p className="text-sm text-gray-700">
-            Toplam {pagination.total} ürün, Sayfa {pagination.page} / {pagination.totalPages}
+        <nav aria-label="Sayfalar" className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-[15px] text-stock-700">
+            Toplam <span className="figure">{pagination.total}</span> ürün · Sayfa{' '}
+            <span className="figure">{pagination.page}</span> / <span className="figure">{pagination.totalPages}</span>
           </p>
-          <div className="flex space-x-2">
+          <div className="flex gap-2">
             <button
+              type="button"
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               disabled={page === 1}
-              className="px-4 py-2 border border-gray-300 rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+              className="btn-secondary h-11"
             >
               Önceki
             </button>
             <button
+              type="button"
               onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
               disabled={page === pagination.totalPages}
-              className="px-4 py-2 border border-gray-300 rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+              className="btn-secondary h-11"
             >
               Sonraki
             </button>
           </div>
-        </div>
+        </nav>
       )}
 
       {/* Modals */}
@@ -494,6 +585,7 @@ function WarehousePageContent() {
         onSubmit={handleCheckout}
         users={users}
         maxQuantity={selectedItem?.quantity || 0}
+        item={selectedItem}
       />
 
       <CheckinModal
@@ -503,6 +595,8 @@ function WarehousePageContent() {
           setSelectedItem(null)
         }}
         onSubmit={handleCheckin}
+        holders={checkinHolders}
+        item={selectedItem}
       />
 
       <TransferModal
@@ -514,6 +608,7 @@ function WarehousePageContent() {
         onSubmit={handleTransfer}
         currentLocation={selectedItem?.location || ''}
         maxQuantity={selectedItem?.quantity || 0}
+        item={selectedItem}
       />
 
       <AdjustmentModal
@@ -524,36 +619,39 @@ function WarehousePageContent() {
         }}
         onSubmit={handleAdjust}
         currentQuantity={selectedItem?.quantity || 0}
+        item={selectedItem}
       />
 
       {/* Delete Confirmation */}
-      {showDeleteModal && itemToDelete && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
-            <h2 className="text-xl font-bold text-gray-900 mb-4">Ürünü Sil</h2>
-            <p className="text-gray-600 mb-6">
-              "{itemToDelete.name}" adlı ürünü silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.
-            </p>
-            <div className="flex justify-end space-x-3">
-              <button
-                onClick={() => {
-                  setShowDeleteModal(false)
-                  setItemToDelete(null)
-                }}
-                className="px-4 py-2 text-gray-700 bg-gray-100 rounded-md hover:bg-gray-200"
-              >
-                İptal
-              </button>
-              <button
-                onClick={handleDelete}
-                className="px-4 py-2 text-white bg-red-600 rounded-md hover:bg-red-700"
-              >
-                Sil
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <VoucherModal
+        isOpen={showDeleteModal && !!itemToDelete}
+        onClose={() => {
+          setShowDeleteModal(false)
+          setItemToDelete(null)
+        }}
+        title="Ürünü sil"
+        item={itemToDelete}
+      >
+        <p className="px-4 py-4 text-[15px]">
+          "{itemToDelete?.name}" adlı ürünü silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.
+        </p>
+        <VoucherActions>
+          <button
+            type="button"
+            onClick={() => {
+              setShowDeleteModal(false)
+              setItemToDelete(null)
+            }}
+            className="btn-ghost h-11"
+          >
+            İptal
+          </button>
+          <button type="button" onClick={handleDelete} className="btn-danger h-11" disabled={deleteItemMutation.isPending}>
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+            Sil
+          </button>
+        </VoucherActions>
+      </VoucherModal>
     </div>
   )
 }
@@ -561,7 +659,7 @@ function WarehousePageContent() {
 export default function WarehousePage() {
   return (
     <ErrorBoundary>
-      <RoleGuard requiredRole={[UserRole.DEPO_KULLANICISI, UserRole.ADMIN, UserRole.PRESIDENT]}>
+      <RoleGuard requiredRole={ROUTE_ROLES.warehouse}>
         <WarehousePageContent />
       </RoleGuard>
     </ErrorBoundary>

@@ -1,6 +1,7 @@
 import React from 'react';
-import { Loader2, AlertCircle, CheckCircle2, Clock, Wifi, WifiOff } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { clsx } from 'clsx';
+import { Stamp, type StampTone } from '@/components/ui/Coupon';
 
 // Loading spinner component
 interface LoadingSpinnerProps {
@@ -9,81 +10,69 @@ interface LoadingSpinnerProps {
   color?: 'primary' | 'secondary' | 'white';
 }
 
-export const LoadingSpinner: React.FC<LoadingSpinnerProps> = ({ 
-  size = 'md', 
+export const LoadingSpinner: React.FC<LoadingSpinnerProps> = ({
+  size = 'md',
   className,
   color = 'primary'
 }) => {
   const sizeClasses = {
     sm: 'w-4 h-4',
-    md: 'w-6 h-6',
-    lg: 'w-8 h-8',
-    xl: 'w-12 h-12',
+    md: 'w-5 h-5',
+    lg: 'w-7 h-7',
+    xl: 'w-10 h-10',
   };
 
   const colorClasses = {
-    primary: 'text-blue-600',
-    secondary: 'text-gray-600',
+    primary: 'text-navy-900',
+    secondary: 'text-stock-600',
     white: 'text-white',
   };
 
   return (
-    <Loader2 
-      className={clsx(
-        'animate-spin',
-        sizeClasses[size],
-        colorClasses[color],
-        className
-      )} 
+    <Loader2
+      aria-hidden="true"
+      className={clsx('animate-spin', sizeClasses[size], colorClasses[color], className)}
     />
   );
 };
 
-// Page loading overlay
+// Page loading: an in-flow coupon slip, never a blurred overlay
 interface PageLoadingProps {
   message?: string;
   progress?: number;
   showProgress?: boolean;
 }
 
-export const PageLoading: React.FC<PageLoadingProps> = ({ 
-  message = 'Yükleniyor...', 
+export const PageLoading: React.FC<PageLoadingProps> = ({
+  message = 'Yükleniyor...',
   progress,
   showProgress = false
 }) => {
+  const hasProgress = showProgress && typeof progress === 'number';
   return (
-    <div className="fixed inset-0 bg-white/80 backdrop-blur-sm z-50 flex items-center justify-center">
-      <div className="text-center space-y-4 max-w-sm mx-auto px-6">
-        <div className="relative">
-          <div className="w-16 h-16 bg-blue-100 rounded-full flex items-center justify-center mx-auto">
-            <LoadingSpinner size="lg" />
-          </div>
-          {showProgress && typeof progress === 'number' && (
-            <div className="absolute -bottom-2 left-1/2 transform -translate-x-1/2">
-              <div className="bg-white rounded-full px-2 py-1 text-xs font-medium text-blue-600 border shadow-sm">
-                %{Math.round(progress)}
-              </div>
-            </div>
-          )}
+    <div className="flex min-h-[50vh] w-full items-center justify-center px-4 py-8" role="status" aria-live="polite">
+      <div className="coupon w-full max-w-xs">
+        <div className="flex items-center gap-3 px-4 py-3.5">
+          <LoadingSpinner size="md" />
+          <p className="label-caps text-navy-900">{message}</p>
         </div>
-        
-        <div>
-          <h3 className="text-lg font-medium text-gray-900 mb-1">{message}</h3>
-          {showProgress && typeof progress === 'number' && (
-            <div className="w-full bg-gray-200 rounded-full h-2">
-              <div 
-                className="bg-blue-600 h-2 rounded-full transition-all duration-300 ease-out"
+        {hasProgress && (
+          <div className="flex items-center gap-3 border-t border-dashed border-navy-900 px-4 py-2.5">
+            <div className="h-1.5 flex-1 bg-stock-200">
+              <div
+                className="h-full bg-navy-900 transition-[width] duration-300 ease-out"
                 style={{ width: `${progress}%` }}
               />
             </div>
-          )}
-        </div>
+            <span className="figure text-sm">%{Math.round(progress as number)}</span>
+          </div>
+        )}
       </div>
     </div>
   );
 };
 
-// Skeleton loading components
+// Skeleton loading components: flat stock blocks, square
 interface SkeletonProps {
   className?: string;
   variant?: 'text' | 'rectangular' | 'circular';
@@ -100,67 +89,49 @@ export const Skeleton: React.FC<SkeletonProps> = ({
   animation = 'pulse'
 }) => {
   const variantClasses = {
-    text: 'h-4 rounded',
-    rectangular: 'rounded',
+    text: 'h-4',
+    rectangular: '',
     circular: 'rounded-full',
-  };
-
-  const animationClasses = {
-    pulse: 'animate-pulse',
-    wave: 'animate-shimmer bg-gradient-to-r from-gray-200 via-gray-100 to-gray-200 bg-[length:200%_100%]',
-    none: '',
-  };
-
-  const style = {
-    width: width,
-    height: height,
   };
 
   return (
     <div
+      aria-hidden="true"
       className={clsx(
-        'bg-gray-200',
+        'bg-stock-200',
         variantClasses[variant],
-        animationClasses[animation],
+        animation !== 'none' && 'animate-pulse',
         className
       )}
-      style={style}
+      style={{ width, height }}
     />
   );
 };
 
-// Card skeleton
+// Card skeleton: a coupon with a caps head and ruled lines
 export const CardSkeleton: React.FC = () => (
-  <div className="card p-6">
-    <div className="flex items-center space-x-4 mb-4">
-      <Skeleton variant="circular" width={40} height={40} />
-      <div className="space-y-2 flex-1">
-        <Skeleton width="60%" height={20} />
-        <Skeleton width="40%" height={16} />
-      </div>
+  <div className="coupon" aria-hidden="true">
+    <div className="coupon-head">
+      <Skeleton width="40%" height={14} />
     </div>
-    <div className="space-y-2">
-      <Skeleton width="100%" height={16} />
-      <Skeleton width="80%" height={16} />
-      <Skeleton width="60%" height={16} />
+    <div className="space-y-3 px-4 py-4">
+      <Skeleton width="30%" height={36} />
+      <Skeleton width="90%" height={12} />
+      <Skeleton width="70%" height={12} />
     </div>
   </div>
 );
 
 // Table skeleton
-export const TableSkeleton: React.FC<{ rows?: number; columns?: number }> = ({ 
-  rows = 5, 
-  columns = 4 
+export const TableSkeleton: React.FC<{ rows?: number; columns?: number }> = ({
+  rows = 5,
+  columns = 4
 }) => (
-  <div className="space-y-3">
+  <div aria-hidden="true">
     {Array.from({ length: rows }).map((_, rowIndex) => (
-      <div key={rowIndex} className="flex space-x-4">
+      <div key={rowIndex} className="book-row flex gap-4 px-4 py-3">
         {Array.from({ length: columns }).map((_, colIndex) => (
-          <Skeleton 
-            key={colIndex} 
-            className="flex-1" 
-            height={16}
-          />
+          <Skeleton key={colIndex} className="flex-1" height={14} />
         ))}
       </div>
     ))}
@@ -189,45 +160,35 @@ export const LoadingButton: React.FC<LoadingButtonProps> = ({
   onClick,
   type = 'button'
 }) => {
-  const baseClasses = 'inline-flex items-center justify-center font-medium rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed';
-  
   const variantClasses = {
-    primary: 'bg-blue-600 hover:bg-blue-700 text-white focus:ring-blue-500',
-    secondary: 'bg-gray-200 hover:bg-gray-300 text-gray-900 focus:ring-gray-500',
-    danger: 'bg-red-600 hover:bg-red-700 text-white focus:ring-red-500',
+    primary: 'btn-primary',
+    secondary: 'btn-secondary',
+    danger: 'btn-danger',
   };
 
   const sizeClasses = {
-    sm: 'px-3 py-1.5 text-sm',
-    md: 'px-4 py-2 text-base',
-    lg: 'px-6 py-3 text-lg',
+    sm: 'btn-sm',
+    md: '',
+    lg: 'btn-lg',
   };
 
   return (
     <button
       type={type}
       disabled={disabled || loading}
+      aria-busy={loading || undefined}
       onClick={onClick}
-      className={clsx(
-        baseClasses,
-        variantClasses[variant],
-        sizeClasses[size],
-        className
-      )}
+      className={clsx(variantClasses[variant], sizeClasses[size], className)}
     >
       {loading && (
-        <LoadingSpinner 
-          size="sm" 
-          color={variant === 'secondary' ? 'secondary' : 'white'}
-          className="mr-2" 
-        />
+        <LoadingSpinner size="sm" color={variant === 'primary' ? 'white' : 'primary'} className="text-current" />
       )}
       {children}
     </button>
   );
 };
 
-// Connection status indicator
+// Connection status: a flat stamp
 interface ConnectionStatusProps {
   status: 'online' | 'offline' | 'connecting' | 'error';
   showText?: boolean;
@@ -239,55 +200,19 @@ export const ConnectionStatus: React.FC<ConnectionStatusProps> = ({
   showText = true,
   className
 }) => {
-  const statusConfig = {
-    online: {
-      icon: Wifi,
-      color: 'text-green-600',
-      bgColor: 'bg-green-100',
-      text: 'Çevrimiçi',
-      pulse: false,
-    },
-    offline: {
-      icon: WifiOff,
-      color: 'text-red-600',
-      bgColor: 'bg-red-100',
-      text: 'Çevrimdışı',
-      pulse: false,
-    },
-    connecting: {
-      icon: Wifi,
-      color: 'text-yellow-600',
-      bgColor: 'bg-yellow-100',
-      text: 'Bağlanıyor...',
-      pulse: true,
-    },
-    error: {
-      icon: AlertCircle,
-      color: 'text-red-600',
-      bgColor: 'bg-red-100',
-      text: 'Bağlantı Hatası',
-      pulse: false,
-    },
+  const statusConfig: Record<ConnectionStatusProps['status'], { tone: StampTone; text: string; short: string }> = {
+    online: { tone: 'green', text: 'Çevrimiçi', short: 'Açık' },
+    offline: { tone: 'red', text: 'Çevrimdışı', short: 'Kapalı' },
+    connecting: { tone: 'ochre', text: 'Bağlanıyor...', short: '…' },
+    error: { tone: 'red', text: 'Bağlantı hatası', short: 'Hata' },
   };
 
   const config = statusConfig[status];
-  const Icon = config.icon;
 
   return (
-    <div className={clsx('flex items-center space-x-2', className)}>
-      <div className={clsx(
-        'p-1.5 rounded-full',
-        config.bgColor,
-        config.pulse && 'animate-pulse'
-      )}>
-        <Icon className={clsx('w-4 h-4', config.color)} />
-      </div>
-      {showText && (
-        <span className={clsx('text-sm font-medium', config.color)}>
-          {config.text}
-        </span>
-      )}
-    </div>
+    <span className={clsx('inline-flex', className)} role="status" title={config.text}>
+      <Stamp tone={config.tone}>{showText ? config.text : config.short}</Stamp>
+    </span>
   );
 };
 
@@ -312,34 +237,31 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
   className
 }) => {
   const percentage = Math.round((value / max) * 100);
-  
+
   const sizeClasses = {
-    sm: 'h-2',
-    md: 'h-3',
-    lg: 'h-4',
+    sm: 'h-1.5',
+    md: 'h-2',
+    lg: 'h-3',
   };
 
   const colorClasses = {
-    primary: 'bg-blue-600',
-    success: 'bg-green-600',
-    warning: 'bg-yellow-600',
-    danger: 'bg-red-600',
+    primary: 'bg-navy-900',
+    success: 'bg-field-500',
+    warning: 'bg-ochre-500',
+    danger: 'bg-stamp-500',
   };
 
   return (
     <div className={clsx('space-y-1', className)}>
       {(label || showValue) && (
         <div className="flex justify-between items-center text-sm">
-          {label && <span className="font-medium text-gray-700">{label}</span>}
-          {showValue && <span className="text-gray-500">%{percentage}</span>}
+          {label && <span className="field-label mb-0">{label}</span>}
+          {showValue && <span className="figure">%{percentage}</span>}
         </div>
       )}
-      <div className={clsx('w-full bg-gray-200 rounded-full overflow-hidden', sizeClasses[size])}>
+      <div className={clsx('w-full bg-stock-200 overflow-hidden', sizeClasses[size])}>
         <div
-          className={clsx(
-            'h-full transition-all duration-300 ease-out',
-            colorClasses[color]
-          )}
+          className={clsx('h-full transition-[width] duration-300 ease-out', colorClasses[color])}
           style={{ width: `${percentage}%` }}
         />
       </div>

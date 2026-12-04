@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react'
+import { useEffect } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { useAuthStore } from '@/stores/authStore'
 import { websocketService } from '@/services/websocketService'
@@ -15,12 +15,18 @@ import UserManagementPage from '@/pages/UserManagementPage'
 import AnalysisPage from '@/pages/AnalysisPage'
 import WarehousePage from '@/pages/WarehousePage'
 import RouteOptimizationPage from '@/pages/RouteOptimizationPage'
+import { RoleGuard } from '@/components/guards/RoleGuard'
+import { ROUTE_ROLES, getLandingPath } from '@/utils/roleAccess'
+import { useTelemetryAlerts } from '@/hooks/useTelemetryAlerts'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { ToastProvider } from '@/components/ui/Toast'
 import { LoadingProvider, PageLoading } from '@/components/ui/LoadingStates'
 
 function AppContent() {
-  const { isAuthenticated, isLoading } = useAuthStore()
+  const { isAuthenticated, isLoading, user } = useAuthStore()
+  const landingPath = getLandingPath(user?.role)
+
+  useTelemetryAlerts(isAuthenticated ? user?.role : undefined)
 
   useEffect(() => {
     // Initialize WebSocket connection when user is authenticated
@@ -44,7 +50,7 @@ function AppContent() {
       <Route 
         path="/login" 
         element={
-          isAuthenticated ? <Navigate to="/dashboard" replace /> : <LoginPage />
+          isAuthenticated ? <Navigate to={landingPath} replace /> : <LoginPage />
         } 
       />
       
@@ -55,19 +61,19 @@ function AppContent() {
           isAuthenticated ? (
             <DashboardLayout>
               <Routes>
-                <Route path="/dashboard" element={<DashboardPage />} />
-                <Route path="/shifts" element={<ShiftsPage />} />
-                <Route path="/vehicles" element={<VehiclesPage />} />
-                <Route path="/vehicles/:id" element={<VehicleDetailPage />} />
-                <Route path="/messages" element={<MessagesPage />} />
-                <Route path="/tasks" element={<TasksPage />} />
-                <Route path="/analysis" element={<AnalysisPage />} />
-                <Route path="/route-optimization" element={<RouteOptimizationPage />} />
-                <Route path="/warehouse" element={<WarehousePage />} />
-                <Route path="/settings" element={<SettingsPage />} />
-                <Route path="/users" element={<UserManagementPage />} />
-                <Route path="/" element={<Navigate to="/dashboard" replace />} />
-                <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                <Route path="/dashboard" element={<RoleGuard requiredRole={ROUTE_ROLES.dashboard}><DashboardPage /></RoleGuard>} />
+                <Route path="/shifts" element={<RoleGuard requiredRole={ROUTE_ROLES.shifts}><ShiftsPage /></RoleGuard>} />
+                <Route path="/vehicles" element={<RoleGuard requiredRole={ROUTE_ROLES.vehicles}><VehiclesPage /></RoleGuard>} />
+                <Route path="/vehicles/:id" element={<RoleGuard requiredRole={ROUTE_ROLES.vehicles}><VehicleDetailPage /></RoleGuard>} />
+                <Route path="/messages" element={<RoleGuard requiredRole={ROUTE_ROLES.messages}><MessagesPage /></RoleGuard>} />
+                <Route path="/tasks" element={<RoleGuard requiredRole={ROUTE_ROLES.tasks}><TasksPage /></RoleGuard>} />
+                <Route path="/analysis" element={<RoleGuard requiredRole={ROUTE_ROLES.analysis}><AnalysisPage /></RoleGuard>} />
+                <Route path="/route-optimization" element={<RoleGuard requiredRole={ROUTE_ROLES.routeOptimization}><RouteOptimizationPage /></RoleGuard>} />
+                <Route path="/warehouse" element={<RoleGuard requiredRole={ROUTE_ROLES.warehouse}><WarehousePage /></RoleGuard>} />
+                <Route path="/settings" element={<RoleGuard requiredRole={ROUTE_ROLES.settings}><SettingsPage /></RoleGuard>} />
+                <Route path="/users" element={<RoleGuard requiredRole={ROUTE_ROLES.users}><UserManagementPage /></RoleGuard>} />
+                <Route path="/" element={<Navigate to={landingPath} replace />} />
+                <Route path="*" element={<Navigate to={landingPath} replace />} />
               </Routes>
             </DashboardLayout>
           ) : (

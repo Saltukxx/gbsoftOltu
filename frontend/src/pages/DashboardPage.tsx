@@ -1,476 +1,401 @@
-import React, { useMemo, useCallback } from 'react'
+import { useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
+import { ArrowRight, WifiOff, RotateCw } from 'lucide-react'
+import clsx from 'clsx'
 import { apiClient } from '@/services/api'
 import type { DashboardSummary, DashboardMetricsResponse, DashboardEmissionsResponse } from '@/types'
-import { 
-  Users, 
-  Truck, 
-  MessageCircle, 
-  AlertTriangle,
-  Calendar,
-  TrendingUp,
-  Fuel,
-  Leaf
-} from 'lucide-react'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
-import { RoleGuard, UserRole } from '@/components/guards/RoleGuard'
+import { RoleGuard } from '@/components/guards/RoleGuard'
+import { ROUTE_ROLES, SHIFT_EDIT_ROLES, hasAnyRole } from '@/utils/roleAccess'
 import { PageLoading } from '@/components/ui/LoadingStates'
-import { useToast, useNetworkStatus } from '@/components/ui/Toast'
-import { MiniTrendChart } from '@/components/dashboard/MiniTrendChart'
+import { useNetworkStatus } from '@/components/ui/Toast'
+import { useAuthStore } from '@/stores/authStore'
+import { Coupon, EmptyLine, PageHeader, Stamp, type StampTone } from '@/components/ui/Coupon'
+import { TrendBars } from '@/components/dashboard/TrendBars'
+
+const SLOT_LABEL: Record<string, string> = {
+  MORNING: 'Sabah 08–16',
+  AFTERNOON: 'Öğle 16–24',
+  NIGHT: 'Gece 00–08',
+}
+
+const SHIFT_STATUS: Record<string, { label: string; tone: StampTone }> = {
+  SCHEDULED: { label: 'Planlı', tone: 'navy' },
+  ACTIVE: { label: 'Sürüyor', tone: 'green' },
+  COMPLETED: { label: 'Tamam', tone: 'muted' },
+  CANCELLED: { label: 'İptal', tone: 'red' },
+}
+
+const SEVERITY: Record<string, { label: string; tone: StampTone }> = {
+  CRITICAL: { label: 'Kritik', tone: 'red' },
+  HIGH: { label: 'Yüksek', tone: 'ochre' },
+  MEDIUM: { label: 'Orta', tone: 'navy' },
+  LOW: { label: 'Düşük', tone: 'muted' },
+}
+
+const timeFmt = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' })
+const dayFmt = new Intl.DateTimeFormat('tr-TR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+const shortDay = new Intl.DateTimeFormat('tr-TR', { day: 'numeric', month: 'short' })
+const num = new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 0 })
+
+function connectionAware<T>(fn: () => Promise<T>) {
+  return async () => {
+    try {
+      return await fn()
+    } catch (err: any) {
+      if (err?.code === 'ECONNREFUSED' || !err?.response) throw new Error('Sunucuya bağlanılamıyor')
+      throw err
+    }
+  }
+}
+
+const noRetryWhenOffline = (limit: number) => (failureCount: number, error: any) =>
+  error?.message?.includes('Sunucuya bağlanılamıyor') || !error?.response ? false : failureCount < limit
+
+/* ------------------------------------------------------------------ */
+/* Coupon strip: the signature of the surface                          */
+/* ------------------------------------------------------------------ */
+
+interface StripCoupon {
+  key: string
+  title: string
+  figure: string
+  of?: string
+  caption: string
+  href: string
+  linkLabel: string
+  stamp?: { label: string; tone: StampTone }
+}
+
+function CouponStrip({ coupons }: { coupons: StripCoupon[] }) {
+  return (
+    <section aria-label="Bugünün özeti" className="coupon grid grid-cols-2 xl:grid-cols-4">
+      {coupons.map((c, i) => (
+        <article
+          key={c.key}
+          className={clsx(
+            'relative flex flex-col min-h-[150px] sm:min-h-[188px] border-dashed border-navy-900',
+            // perforations: 2×2 on phones and tablets, one row of four on wide screens
+            i % 2 === 1 && 'border-l',
+            i >= 2 && 'border-t xl:border-t-0',
+            i === 2 && 'xl:border-l',
+            i > 0 && 'xl:notched'
+          )}
+        >
+          <header className="flex items-center justify-between px-3.5 pt-3.5 sm:px-5 sm:pt-4">
+            <h2 className="label-caps">{c.title}</h2>
+          </header>
+          <div className="flex items-end gap-2 px-3.5 pt-1.5 sm:px-5 sm:pt-2">
+            <span className="figure text-[44px] sm:text-[64px] leading-[0.9]">{c.figure}</span>
+            {c.of && <span className="figure text-xl sm:text-2xl leading-none pb-1 text-carbon-500">/ {c.of}</span>}
+          </div>
+          <p className="px-3.5 pt-2 text-sm sm:px-5 sm:text-[15px] text-stock-600">{c.caption}</p>
+          <div className="mt-auto flex flex-wrap items-end justify-between gap-x-3 gap-y-2 px-3.5 pb-3.5 pt-3 sm:px-5 sm:pb-4 sm:pt-4">
+            <Link
+              to={c.href}
+              className="tap inline-flex items-center gap-1 font-cond font-bold uppercase text-sm tracking-[0.06em] text-navy-900 hover:text-stamp-600"
+            >
+              {c.linkLabel}
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+            {c.stamp && (
+              <Stamp tone={c.stamp.tone} tilt size="lg" pulseKey={c.stamp.label} className="max-sm:text-sm max-sm:px-1.5">
+                {c.stamp.label}
+              </Stamp>
+            )}
+          </div>
+        </article>
+      ))}
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------------ */
 
 export function DashboardPageContent() {
-  const toast = useToast()
   const { isOnline } = useNetworkStatus()
+  const role = useAuthStore((s) => s.user?.role)
+  const canPlan = hasAnyRole(role, SHIFT_EDIT_ROLES)
 
-  const { data: dashboardData, isLoading, error } = useQuery({
+  const { data: dashboardData, isLoading, error, refetch, dataUpdatedAt, isFetching } = useQuery({
     queryKey: ['dashboard-summary'],
-    queryFn: async () => {
-      try {
-        return await apiClient.get<DashboardSummary>('/api/dashboard/summary')
-      } catch (err: any) {
-        if (err?.code === 'ECONNREFUSED' || !err?.response) {
-          throw new Error('Sunucuya bağlanılamıyor')
-        }
-        throw err
-      }
-    },
-    refetchInterval: isOnline ? 60000 : false, // Reduced to 60 seconds
+    queryFn: connectionAware(() => apiClient.get<DashboardSummary>('/api/dashboard/summary')),
+    refetchInterval: isOnline ? 60000 : false,
     refetchOnWindowFocus: false,
-    staleTime: 30000, // Consider data fresh for 30 seconds
-    retry: (failureCount, error: any) => {
-      if (error?.message?.includes('Sunucuya bağlanılamıyor') || !error?.response) {
-        return false
-      }
-      return failureCount < 2
-    },
-    onError: (error: any) => {
-      if (!error?.message?.includes('Sunucuya bağlanılamıyor')) {
-        toast.error('Dashboard verisi alınamadı', error.message)
-      }
-    }
+    staleTime: 30000,
+    retry: noRetryWhenOffline(2),
+    meta: { errorTitle: 'Genel durum verisi alınamadı' },
   })
 
   const { data: emissionsData } = useQuery({
     queryKey: ['dashboard-emissions'],
-    queryFn: async () => {
-      try {
-        return await apiClient.get<DashboardEmissionsResponse>('/api/dashboard/emissions')
-      } catch (err: any) {
-        if (err?.code === 'ECONNREFUSED' || !err?.response) {
-          throw new Error('Sunucuya bağlanılamıyor')
-        }
-        throw err
-      }
-    },
-    enabled: isOnline && !!dashboardData, // Only fetch after summary loads
-    refetchInterval: isOnline ? 120000 : false, // Reduced to 2 minutes
+    queryFn: connectionAware(() => apiClient.get<DashboardEmissionsResponse>('/api/dashboard/emissions')),
+    enabled: isOnline && !!dashboardData,
+    refetchInterval: isOnline ? 120000 : false,
     refetchOnWindowFocus: false,
-    staleTime: 60000, // Consider data fresh for 60 seconds
-    retry: (failureCount, error: any) => {
-      if (error?.message?.includes('Sunucuya bağlanılamıyor') || !error?.response) {
-        return false
-      }
-      return failureCount < 1
-    },
-    onError: (error: any) => {
-      if (!error?.message?.includes('Sunucuya bağlanılamıyor')) {
-        toast.warning('Emisyon verisi alınamadı', 'Bağlantınızı kontrol edin')
-      }
-    }
+    staleTime: 60000,
+    retry: noRetryWhenOffline(1),
+    meta: { errorTitle: 'Emisyon verisi alınamadı', errorLevel: 'warning' },
   })
 
   const { data: metricsData } = useQuery({
     queryKey: ['dashboard-metrics'],
-    queryFn: async () => {
-      try {
-        return await apiClient.get<DashboardMetricsResponse>('/api/dashboard/metrics?days=14')
-      } catch (err: any) {
-        if (err?.code === 'ECONNREFUSED' || !err?.response) {
-          throw new Error('Sunucuya bağlanılamıyor')
-        }
-        throw err
-      }
-    },
-    enabled: isOnline && !!dashboardData, // Only fetch after summary loads
-    refetchInterval: isOnline ? 120000 : false, // Reduced to 2 minutes
+    queryFn: connectionAware(() => apiClient.get<DashboardMetricsResponse>('/api/dashboard/metrics?days=14')),
+    enabled: isOnline && !!dashboardData,
+    refetchInterval: isOnline ? 120000 : false,
     refetchOnWindowFocus: false,
-    staleTime: 60000, // Consider data fresh for 60 seconds
-    retry: (failureCount, error: any) => {
-      if (error?.message?.includes('Sunucuya bağlanılamıyor') || !error?.response) {
-        return false
-      }
-      return failureCount < 1
-    },
-    onError: () => {
-      // Silent fail for metrics - not critical
-    }
+    staleTime: 60000,
+    retry: noRetryWhenOffline(1),
   })
 
-  const efficiencyTrend = useMemo(() => {
-    return metricsData?.data.efficiency?.map((item) => ({
-      label: new Date(item.date).toLocaleDateString('tr-TR', { month: 'short', day: 'numeric' }),
-      value: Math.round(((item.score ?? 0) * 100) * 100) / 100,
-    })) ?? []
-  }, [metricsData])
+  const efficiencyTrend = useMemo(
+    () =>
+      metricsData?.data.efficiency?.map((item) => ({
+        label: shortDay.format(new Date(item.date)),
+        value: Math.round((item.score ?? 0) * 100),
+      })) ?? [],
+    [metricsData]
+  )
+  const fuelTrend = useMemo(
+    () => metricsData?.data.fuel?.map((item) => ({ label: item.period, value: Math.round(item.consumption) })) ?? [],
+    [metricsData]
+  )
+  const alertTrend = useMemo(
+    () =>
+      metricsData?.data.alerts?.map((item) => ({
+        label: shortDay.format(new Date(item.date)),
+        value: item.total,
+      })) ?? [],
+    [metricsData]
+  )
 
-  const fuelTrend = useMemo(() => {
-    return metricsData?.data.fuel?.map((item) => ({
-      label: item.period,
-      value: Math.round(item.consumption),
-    })) ?? []
-  }, [metricsData])
+  const coupons = useMemo<StripCoupon[]>(() => {
+    if (!dashboardData) return []
+    const { shifts, vehicles, alerts, messages } = dashboardData
+    const alertCount = (alerts.critical ?? 0) + (alerts.high ?? 0)
+    return [
+      {
+        key: 'shifts',
+        title: 'Vardiya',
+        figure: num.format(shifts.total),
+        caption: `bugün planlı · ${shifts.active} sürüyor · ${shifts.completed} tamamlandı`,
+        href: '/shifts',
+        linkLabel: 'Vardiya planı',
+        stamp: shifts.total === 0 ? { label: 'Plan yok', tone: 'red' } : undefined,
+      },
+      {
+        key: 'fleet',
+        title: 'Filo',
+        figure: num.format(vehicles.currentlyActive),
+        of: num.format(vehicles.total),
+        caption: 'araç son 30 dakikada konum gönderdi',
+        href: '/vehicles',
+        linkLabel: 'Canlı harita',
+        stamp:
+          vehicles.total > 0 && vehicles.currentlyActive === 0
+            ? { label: 'Sinyal yok', tone: 'ochre' }
+            : undefined,
+      },
+      {
+        key: 'alerts',
+        title: 'Uyarılar',
+        figure: num.format(alertCount),
+        caption: `${alerts.critical} kritik · ${alerts.high} yüksek öncelikli`,
+        href: '/vehicles',
+        linkLabel: 'Araçlara git',
+        stamp: alerts.critical > 0 ? { label: 'Kritik', tone: 'red' } : undefined,
+      },
+      {
+        key: 'messages',
+        title: 'Mesajlar',
+        figure: num.format(messages.unread),
+        caption: 'okunmamış mesaj',
+        href: '/messages',
+        linkLabel: 'Mesajlara git',
+      },
+    ]
+  }, [dashboardData])
 
-  const alertTrend = useMemo(() => {
-    return metricsData?.data.alerts?.map((item) => ({
-      label: new Date(item.date).toLocaleDateString('tr-TR', { month: 'short', day: 'numeric' }),
-      value: item.total,
-    })) ?? []
-  }, [metricsData])
+  const todayShifts = useMemo(() => dashboardData?.shifts.recent?.slice(0, 8) ?? [], [dashboardData])
+  const locations = useMemo(() => dashboardData?.vehicles.recentLocations?.slice(0, 6) ?? [], [dashboardData])
+  const recentAlerts = useMemo(() => dashboardData?.alerts.recent?.slice(0, 6) ?? [], [dashboardData])
 
-  // Memoize stats to avoid recalculation on every render
-  // IMPORTANT: All hooks must be called before any conditional returns
-  const stats = useMemo(() => [
-    {
-      name: 'Aktif Vardiyalar',
-      value: dashboardData?.shifts.active || 0,
-      total: dashboardData?.shifts.total || 0,
-      icon: Calendar,
-      color: 'text-blue-600',
-      bgColor: 'bg-blue-50',
-    },
-    {
-      name: 'Aktif Araçlar',
-      value: dashboardData?.vehicles.currentlyActive || 0,
-      total: dashboardData?.vehicles.total || 0,
-      icon: Truck,
-      color: 'text-green-600',
-      bgColor: 'bg-green-50',
-    },
-    {
-      name: 'Okunmamış Mesajlar',
-      value: dashboardData?.messages.unread || 0,
-      total: '',
-      icon: MessageCircle,
-      color: 'text-purple-600',
-      bgColor: 'bg-purple-50',
-    },
-    {
-      name: 'Kritik Uyarılar',
-      value: dashboardData?.alerts.critical || 0,
-      total: dashboardData?.alerts.recent.length || 0,
-      icon: AlertTriangle,
-      color: 'text-red-600',
-      bgColor: 'bg-red-50',
-    },
-  ], [dashboardData])
-
-  // Memoize recent items to avoid recalculation
-  const recentShifts = useMemo(() => dashboardData?.shifts.recent?.slice(0, 5) || [], [dashboardData?.shifts.recent])
-  const recentLocations = useMemo(() => dashboardData?.vehicles.recentLocations?.slice(0, 4) || [], [dashboardData?.vehicles.recentLocations])
-  const recentAlerts = useMemo(() => dashboardData?.alerts.recent?.slice(0, 4) || [], [dashboardData?.alerts.recent])
-
-  // Conditional returns AFTER all hooks
   if (isLoading) {
-    return <PageLoading message="Dashboard yükleniyor..." />
+    return <PageLoading message="Genel durum yükleniyor…" />
   }
 
   if (error) {
     return (
-      <div className="flex flex-col items-center justify-center h-64 space-y-4">
-        <AlertTriangle className="w-12 h-12 text-red-500" />
-        <div className="text-center">
-          <h3 className="text-lg font-medium text-gray-900">Veri Yüklenemedi</h3>
-          <p className="text-sm text-gray-500 mt-1">Dashboard verileri alınamadı. Lütfen sayfayı yenileyin.</p>
-        </div>
-        <button 
-          onClick={() => window.location.reload()}
-          className="btn btn-primary"
-        >
-          Sayfayı Yenile
+      <div className="coupon max-w-xl p-6">
+        <Stamp tone="red" tilt size="lg">Bağlantı yok</Stamp>
+        <h2 className="mt-4 font-cond font-extrabold uppercase text-xl">Genel durum alınamadı</h2>
+        <p className="mt-1 text-stock-600">Sunucuya ulaşılamadı. Bağlantınızı kontrol edip yeniden deneyin.</p>
+        <button type="button" onClick={() => refetch()} className="btn-secondary mt-5">
+          <RotateCw className="h-4 w-4" aria-hidden="true" />
+          Yeniden dene
         </button>
       </div>
     )
   }
 
+  const updated = dataUpdatedAt ? timeFmt.format(new Date(dataUpdatedAt)) : null
+  const co2 = emissionsData?.emissions?.total_emissions?.CO2
+  const fuel = dashboardData?.fuel
+
   return (
     <div className="space-y-6">
-      {/* Network status indicator */}
+      <PageHeader
+        title="Bugün"
+        meta={
+          <>
+            <span className="capitalize">{dayFmt.format(new Date())}</span>
+            {updated && (
+              <>
+                {' · '}
+                {isFetching ? 'güncelleniyor…' : `son güncelleme ${updated}`}
+              </>
+            )}
+          </>
+        }
+        actions={
+          canPlan ? (
+            <Link to="/shifts" className="btn-primary">
+              Vardiya planla
+            </Link>
+          ) : undefined
+        }
+      />
+
       {!isOnline && (
-        <div className="bg-orange-50 border border-orange-200 rounded-lg p-4">
-          <div className="flex items-center">
-            <AlertTriangle className="w-5 h-5 text-orange-600 mr-2" />
-            <span className="text-orange-800 font-medium">İnternet bağlantısı yok</span>
-            <span className="text-orange-600 ml-2">Veriler güncel olmayabilir</span>
-          </div>
+        <div className="coupon flex items-center gap-3 px-4 py-3" role="status">
+          <WifiOff className="h-5 w-5 text-ochre-600" aria-hidden="true" />
+          <p>
+            <strong className="font-semibold">İnternet bağlantısı yok.</strong>{' '}
+            <span className="text-stock-600">Gösterilen veriler son bağlantı anına ait.</span>
+          </p>
         </div>
       )}
-      {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900">Dashboard</h1>
-        <p className="mt-1 text-sm text-gray-500">
-          Oltu Belediyesi operasyonlarının genel görünümü
-        </p>
+
+      <CouponStrip coupons={coupons} />
+
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        <Coupon
+          title="Bugünkü vardiyalar"
+          aside={<Link to="/shifts" className="tap font-cond font-bold uppercase text-xs tracking-[0.06em] text-navy-900 hover:text-stamp-600">Tümü</Link>}
+          className="xl:col-span-5"
+        >
+          {todayShifts.length === 0 ? (
+            <EmptyLine>Bugün için kayıtlı vardiya yok.</EmptyLine>
+          ) : (
+            <table className="table-ruled">
+              <thead>
+                <tr>
+                  <th scope="col">Personel</th>
+                  <th scope="col">Slot</th>
+                  <th scope="col" className="text-right">Durum</th>
+                </tr>
+              </thead>
+              <tbody>
+                {todayShifts.map((shift) => {
+                  const st = SHIFT_STATUS[shift.status] ?? SHIFT_STATUS.SCHEDULED
+                  return (
+                    <tr key={shift.id}>
+                      <td className="font-semibold">
+                        {shift.employee?.user?.firstName} {shift.employee?.user?.lastName}
+                      </td>
+                      <td className="whitespace-nowrap text-stock-700">{SLOT_LABEL[shift.slot] ?? shift.slot}</td>
+                      <td className="text-right">
+                        <Stamp tone={st.tone}>{st.label}</Stamp>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          )}
+        </Coupon>
+
+        <Coupon
+          title="Araçlar"
+          aside={<span>son 30 dk</span>}
+          className="xl:col-span-3"
+        >
+          {locations.length === 0 ? (
+            <EmptyLine>Son 30 dakikada konum gönderen araç yok.</EmptyLine>
+          ) : (
+            <ul>
+              {locations.map((loc) => (
+                <li key={loc.id} className="book-row flex items-center justify-between gap-3 px-4 py-2.5">
+                  <Link to={`/vehicles/${loc.vehicleId}`} className="tap figure text-[17px] hover:underline">
+                    {loc.vehicle?.plateNumber ?? 'Araç'}
+                  </Link>
+                  <span className="text-right text-sm text-stock-600">
+                    {loc.speed ? `${Math.round(loc.speed)} km/s` : 'duruyor'}
+                    {' · '}
+                    <span className="figure text-[15px]">{timeFmt.format(new Date(loc.recordedAt))}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Coupon>
+
+        <Coupon title="Son uyarılar" className="xl:col-span-4">
+          {recentAlerts.length === 0 ? (
+            <EmptyLine>Bu dönemde telemetri uyarısı yok.</EmptyLine>
+          ) : (
+            <ul>
+              {recentAlerts.map((alert, index) => {
+                const sev = SEVERITY[alert.severity] ?? SEVERITY.MEDIUM
+                return (
+                  <li key={alert.id ?? index} className="book-row grid grid-cols-[auto_1fr_auto] items-start gap-x-3 px-4 py-2.5">
+                    <span className="figure text-[15px] pt-0.5">{timeFmt.format(new Date(alert.timestamp))}</span>
+                    <span className="min-w-0">
+                      {alert.vehicle?.plateNumber && (
+                        <span className="block font-semibold">{alert.vehicle.plateNumber}</span>
+                      )}
+                      <span className="block text-[15px] text-stock-700">{alert.message}</span>
+                    </span>
+                    <Stamp tone={sev.tone}>{sev.label}</Stamp>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </Coupon>
       </div>
 
-      {/* Stats Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {stats.map((stat) => (
-          <div key={stat.name} className="card p-6">
-            <div className="flex items-center">
-              <div className={`p-3 rounded-lg ${stat.bgColor}`}>
-                <stat.icon className={`h-6 w-6 ${stat.color}`} />
-              </div>
-              <div className="ml-4">
-                <p className="text-sm font-medium text-gray-500">{stat.name}</p>
-                <p className="text-2xl font-semibold text-gray-900">
-                  {stat.value}
-                  {stat.total && <span className="text-sm text-gray-500">/{stat.total}</span>}
-                </p>
-              </div>
-            </div>
-          </div>
-        ))}
-      </div>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 xl:grid-cols-4">
+        <Coupon title="Yakıt · bu ay" bodyClassName="px-4 py-4">
+          <dl className="grid grid-cols-2 gap-y-3">
+            <dt className="text-stock-600">Toplam tüketim</dt>
+            <dd className="figure text-right text-xl">{num.format(fuel?.totalConsumption ?? 0)} L</dd>
+            <dt className="text-stock-600">Ortalama verim</dt>
+            <dd className="figure text-right text-xl">
+              {fuel?.averageEfficiency ? `${fuel.averageEfficiency.toFixed(1)} km/L` : '—'}
+            </dd>
+            <dt className="text-stock-600">CO₂ (tahmini)</dt>
+            <dd className="figure text-right text-xl">{co2 !== undefined ? `${num.format(co2)} kg` : '—'}</dd>
+          </dl>
+          <p className="mt-3 text-sm text-stock-600">CO₂, yakıt kayıtlarından hesaplanan bir tahmindir.</p>
+        </Coupon>
 
-      {/* Main Content Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Recent Shifts */}
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-medium text-gray-900">Son Vardiyalar</h3>
-            <Users className="h-5 w-5 text-gray-400" />
-          </div>
-          <div className="space-y-3">
-            {recentShifts.map((shift) => (
-              <div key={shift.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                <div>
-                  <p className="text-sm font-medium text-gray-900">
-                    {shift.employee.user.firstName} {shift.employee.user.lastName}
-                  </p>
-                  <p className="text-xs text-gray-500">
-                    {shift.slot} • {new Date(shift.day).toLocaleDateString('tr-TR')}
-                  </p>
-                </div>
-                <span className={`px-2 py-1 text-xs font-medium rounded-full ${
-                  shift.status === 'ACTIVE' 
-                    ? 'bg-green-100 text-green-800'
-                    : shift.status === 'COMPLETED'
-                    ? 'bg-blue-100 text-blue-800'
-                    : 'bg-gray-100 text-gray-800'
-                }`}>
-                  {shift.status === 'ACTIVE' && 'Aktif'}
-                  {shift.status === 'COMPLETED' && 'Tamamlandı'}
-                  {shift.status === 'SCHEDULED' && 'Planlandı'}
-                </span>
-              </div>
-            )) || (
-              <p className="text-sm text-gray-500 text-center py-4">
-                Henüz vardiya bulunmuyor
-              </p>
-            )}
-          </div>
-        </div>
+        <Coupon title="Vardiya verimliliği · 14 gün" bodyClassName="px-4 py-4">
+          <TrendBars points={efficiencyTrend} unit="%" ariaLabel="Günlük vardiya verimliliği" />
+        </Coupon>
 
-        {/* Vehicle Status */}
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-medium text-gray-900">Araç Durumu</h3>
-            <Truck className="h-5 w-5 text-gray-400" />
-          </div>
-          <div className="space-y-3">
-            {recentLocations.map((location) => (
-              <div key={location.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                <div>
-                  <p className="text-sm font-medium text-gray-900">
-                    {location.vehicle?.plateNumber}
-                  </p>
-                  <p className="text-xs text-gray-500">
-                    {location.speed ? `${Math.round(location.speed)} km/h` : 'Durgun'}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <div className="w-2 h-2 bg-green-400 rounded-full"></div>
-                  <p className="text-xs text-gray-500 mt-1">Online</p>
-                </div>
-              </div>
-            )) || (
-              <p className="text-sm text-gray-500 text-center py-4">
-                Aktif araç bulunamadı
-              </p>
-            )}
-          </div>
-        </div>
+        <Coupon title="Yakıt raporları" bodyClassName="px-4 py-4">
+          <TrendBars points={fuelTrend} unit=" L" ariaLabel="Dönemsel yakıt tüketimi" />
+        </Coupon>
 
-        {/* Recent Alerts */}
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-medium text-gray-900">Son Uyarılar</h3>
-            <AlertTriangle className="h-5 w-5 text-gray-400" />
-          </div>
-          <div className="space-y-3">
-            {recentAlerts.map((alert, index) => (
-              <div key={index} className="flex items-start space-x-3 p-3 bg-gray-50 rounded-lg">
-                <div className={`w-2 h-2 rounded-full mt-2 ${
-                  alert.severity === 'CRITICAL' ? 'bg-red-500' :
-                  alert.severity === 'HIGH' ? 'bg-orange-500' :
-                  'bg-yellow-500'
-                }`} />
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm text-gray-900">{alert.message}</p>
-                  <p className="text-xs text-gray-500">
-                    {new Date(alert.timestamp).toLocaleString('tr-TR')}
-                  </p>
-                </div>
-              </div>
-            )) || (
-              <p className="text-sm text-gray-500 text-center py-4">
-                Uyarı bulunmuyor
-              </p>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Performance Metrics */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Fuel Efficiency */}
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-medium text-gray-900">Yakıt Verimliliği</h3>
-            <Fuel className="h-5 w-5 text-gray-400" />
-          </div>
-          <div className="space-y-2">
-            <div className="flex justify-between">
-              <span className="text-sm text-gray-500">Ortalama</span>
-              <span className="text-sm font-medium">
-                {dashboardData?.fuel.averageEfficiency?.toFixed(1) || '0'} km/L
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-sm text-gray-500">Toplam Tüketim</span>
-              <span className="text-sm font-medium">
-                {dashboardData?.fuel.totalConsumption?.toFixed(0) || '0'} L
-              </span>
-            </div>
-            <div className="mt-4 pt-4 border-t">
-              <div className="flex items-center text-sm text-green-600">
-                <TrendingUp className="w-4 h-4 mr-1" />
-                %2.5 geçen haftaya göre
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Emissions */}
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-medium text-gray-900">Emisyon</h3>
-            <Leaf className="h-5 w-5 text-gray-400" />
-          </div>
-          <div className="space-y-2">
-            <div className="flex justify-between">
-              <span className="text-sm text-gray-500">CO2 (Bu ay)</span>
-              <span className="text-sm font-medium">
-                {emissionsData?.emissions?.total_emissions?.CO2?.toFixed(0) || '0'} kg
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-sm text-gray-500">Araç Başına</span>
-              <span className="text-sm font-medium">
-                {emissionsData?.context?.averageEmissionPerVehicle?.toFixed(0) || '0'} kg
-              </span>
-            </div>
-            <div className="mt-4 pt-4 border-t">
-              <div className="flex items-center text-sm text-orange-600">
-                <TrendingUp className="w-4 h-4 mr-1" />
-                Hedef: %15 azalma
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* System Status */}
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-medium text-gray-900">Sistem Durumu</h3>
-            <div className="w-2 h-2 bg-green-400 rounded-full"></div>
-          </div>
-          <div className="space-y-3">
-            <div className="flex justify-between items-center">
-              <span className="text-sm text-gray-500">API Durumu</span>
-              <span className="text-sm font-medium text-green-600">Çalışıyor</span>
-            </div>
-            <div className="flex justify-between items-center">
-              <span className="text-sm text-gray-500">AI Servisi</span>
-              <span className="text-sm font-medium text-green-600">Çalışıyor</span>
-            </div>
-            <div className="flex justify-between items-center">
-              <span className="text-sm text-gray-500">WebSocket</span>
-              <span className="text-sm font-medium text-green-600">Bağlı</span>
-            </div>
-            <div className="flex justify-between items-center">
-              <span className="text-sm text-gray-500">Veritabanı</span>
-              <span className="text-sm font-medium text-green-600">Çalışıyor</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Trend Insights */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-2">
-            <div>
-              <h3 className="text-lg font-medium text-gray-900">Vardiya Verimliliği (%)</h3>
-              <p className="text-xs text-gray-500">Son 14 gün</p>
-            </div>
-            <TrendingUp className="h-5 w-5 text-emerald-500" />
-          </div>
-          <MiniTrendChart
-            points={efficiencyTrend}
-            colorClass="text-emerald-500"
-            ariaLabel="Vardiya verimlilik trendi"
-          />
-          <div className="mt-4 text-sm text-gray-600">
-            Ortalama: {(efficiencyTrend.reduce((sum, p) => sum + p.value, 0) / (efficiencyTrend.length || 1)).toFixed(1)}%
-          </div>
-        </div>
-
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-2">
-            <div>
-              <h3 className="text-lg font-medium text-gray-900">Yakıt Tüketimi (L)</h3>
-              <p className="text-xs text-gray-500">Dönemsel raporlar</p>
-            </div>
-            <Fuel className="h-5 w-5 text-blue-500" />
-          </div>
-          <MiniTrendChart
-            points={fuelTrend}
-            colorClass="text-blue-500"
-            ariaLabel="Yakıt tüketim trendi"
-          />
-          <div className="mt-4 text-sm text-gray-600">
-            Son rapor: {(fuelTrend[fuelTrend.length - 1]?.value ?? 0).toFixed(0)} L
-          </div>
-        </div>
-
-        <div className="card p-6">
-          <div className="flex items-center justify-between mb-2">
-            <div>
-              <h3 className="text-lg font-medium text-gray-900">Uyarı Yoğunluğu</h3>
-              <p className="text-xs text-gray-500">Telemetri alarm trendi</p>
-            </div>
-            <AlertTriangle className="h-5 w-5 text-rose-500" />
-          </div>
-          <MiniTrendChart
+        <Coupon title="Uyarılar · 14 gün" bodyClassName="px-4 py-4">
+          <TrendBars
             points={alertTrend}
-            colorClass="text-rose-500"
-            ariaLabel="Uyarı trendi"
+            ariaLabel="Günlük telemetri uyarıları"
+            alertAt={Math.max(3, Math.ceil(alertTrend.reduce((s, p) => s + p.value, 0) / (alertTrend.length || 1)) * 2)}
           />
-          <div className="mt-4 text-sm text-gray-600">
-            Günlük ortalama: {(alertTrend.reduce((sum, p) => sum + p.value, 0) / (alertTrend.length || 1)).toFixed(1)}
-          </div>
-        </div>
+        </Coupon>
       </div>
     </div>
   )
@@ -479,7 +404,7 @@ export function DashboardPageContent() {
 export default function DashboardPage() {
   return (
     <ErrorBoundary>
-      <RoleGuard requiredRole={UserRole.MESSENGER}>
+      <RoleGuard requiredRole={ROUTE_ROLES.dashboard}>
         <DashboardPageContent />
       </RoleGuard>
     </ErrorBoundary>

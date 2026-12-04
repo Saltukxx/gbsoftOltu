@@ -1,19 +1,25 @@
 import React, { useState } from 'react'
-import { X } from 'lucide-react'
-import type { CheckinInput } from '@/types/warehouse'
+import type { AssignedItem, CheckinInput, WarehouseItem } from '@/types/warehouse'
+import { VoucherModal, VoucherActions, Req } from './VoucherModal'
 
 interface CheckinModalProps {
   isOpen: boolean
   onClose: () => void
   onSubmit: (data: CheckinInput) => Promise<void>
+  // Users currently holding this item (outstanding checkouts)
+  holders?: AssignedItem[]
+  item?: WarehouseItem | null
 }
 
 export const CheckinModal: React.FC<CheckinModalProps> = ({
   isOpen,
   onClose,
   onSubmit,
+  holders = [],
+  item,
 }) => {
   const [quantity, setQuantity] = useState(1)
+  const [assignedUserId, setAssignedUserId] = useState('')
   const [notes, setNotes] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -26,9 +32,11 @@ export const CheckinModal: React.FC<CheckinModalProps> = ({
       await onSubmit({
         quantity,
         notes: notes.trim() || undefined,
+        assignedUserId: assignedUserId || undefined,
       })
       setQuantity(1)
       setNotes('')
+      setAssignedUserId('')
       onClose()
     } catch (error) {
       // Error handled by parent
@@ -37,67 +45,73 @@ export const CheckinModal: React.FC<CheckinModalProps> = ({
     }
   }
 
-  if (!isOpen) return null
-
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-lg shadow-xl max-w-md w-full">
-        <div className="p-6 border-b border-gray-200 flex items-center justify-between">
-          <h2 className="text-2xl font-bold text-gray-900">Ürün Girişi</h2>
-          <button
-            onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 transition-colors"
-          >
-            <X className="w-6 h-6" />
-          </button>
-        </div>
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+    <VoucherModal isOpen={isOpen} onClose={onClose} title="Giriş fişi" item={item}>
+      <form onSubmit={handleSubmit}>
+        <div className="space-y-4 px-4 py-4">
+          {holders.length > 0 && (
+            <div>
+              <label htmlFor="checkin-holder" className="field-label">
+                İade eden
+              </label>
+              <select
+                id="checkin-holder"
+                value={assignedUserId}
+                onChange={(e) => setAssignedUserId(e.target.value)}
+                className="input h-11"
+              >
+                <option value="">Belirtilmedi</option>
+                {holders.map((holder) => (
+                  <option key={holder.assignedUserId} value={holder.assignedUserId}>
+                    {holder.assignedUser
+                      ? `${holder.assignedUser.firstName} ${holder.assignedUser.lastName}`
+                      : holder.assignedUserId}{' '}
+                    ({holder.quantity} adet)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Miktar <span className="text-red-500">*</span>
+            <label htmlFor="checkin-qty" className="field-label">
+              Miktar<Req />
             </label>
             <input
+              id="checkin-qty"
               type="number"
+              inputMode="numeric"
               value={quantity}
               onChange={(e) => setQuantity(parseInt(e.target.value) || 1)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="input h-11 font-cond font-bold text-lg text-carbon-700 tabular-nums"
               min={1}
               required
             />
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Notlar
+            <label htmlFor="checkin-notes" className="field-label">
+              Not
             </label>
             <textarea
+              id="checkin-notes"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="input h-auto min-h-[5rem]"
               rows={3}
             />
           </div>
+        </div>
 
-          <div className="flex justify-end space-x-3 pt-4 border-t border-gray-200">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-gray-700 bg-gray-100 rounded-md hover:bg-gray-200 transition-colors"
-              disabled={isSubmitting}
-            >
-              İptal
-            </button>
-            <button
-              type="submit"
-              className="px-4 py-2 text-white bg-green-600 rounded-md hover:bg-green-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              disabled={isSubmitting || quantity < 1}
-            >
-              {isSubmitting ? 'İşleniyor...' : 'Giriş Yap'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        <VoucherActions>
+          <button type="button" onClick={onClose} className="btn-ghost h-11" disabled={isSubmitting}>
+            İptal
+          </button>
+          <button type="submit" className="btn-primary h-11" disabled={isSubmitting || quantity < 1}>
+            {isSubmitting ? 'İşleniyor...' : 'Giriş Yap'}
+          </button>
+        </VoucherActions>
+      </form>
+    </VoucherModal>
   )
 }
-

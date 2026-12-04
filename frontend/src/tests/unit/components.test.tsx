@@ -1,167 +1,146 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
-import { RoleGuard, UserRole } from '@/components/guards/RoleGuard'
-import { LoadingSpinner, LoadingButton } from '@/components/ui/LoadingStates'
+import { RoleGuard, UserRole, checkRolePermission } from '@/components/guards/RoleGuard'
+import { LoadingButton, PageLoading } from '@/components/ui/LoadingStates'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
+import { getLandingPath, ROUTE_ROLES } from '@/utils/roleAccess'
+import { useAuthStore } from '@/stores/authStore'
 
-// Mock auth store
 vi.mock('@/stores/authStore', () => ({
-  useAuthStore: vi.fn(() => ({
-    user: {
-      id: 'test-user',
-      role: 'ADMIN',
-    },
-    isAuthenticated: true,
-  })),
+  useAuthStore: vi.fn(),
 }))
 
+const mockedUseAuthStore = useAuthStore as unknown as ReturnType<typeof vi.fn>
+
+const setUser = (role: string | null) => {
+  mockedUseAuthStore.mockReturnValue(
+    role
+      ? { user: { id: 'u1', role }, isAuthenticated: true }
+      : { user: null, isAuthenticated: false }
+  )
+}
+
 describe('Component Unit Tests', () => {
+  beforeEach(() => {
+    mockedUseAuthStore.mockReset()
+  })
+
+  describe('checkRolePermission', () => {
+    it('single role uses the hierarchy', () => {
+      expect(checkRolePermission(UserRole.PRESIDENT, UserRole.SUPERVISOR)).toBe(true)
+      expect(checkRolePermission(UserRole.OPERATOR, UserRole.SUPERVISOR)).toBe(false)
+    })
+
+    it('array means exact membership', () => {
+      const warehouse = [UserRole.DEPO_KULLANICISI, UserRole.ADMIN, UserRole.PRESIDENT]
+      expect(checkRolePermission(UserRole.DEPO_KULLANICISI, warehouse)).toBe(true)
+      // SUPERVISOR outranks DEPO_KULLANICISI but is not in the list
+      expect(checkRolePermission(UserRole.SUPERVISOR, warehouse)).toBe(false)
+    })
+  })
+
+  describe('role access policy', () => {
+    it('lands each role on a page it may open', () => {
+      expect(getLandingPath('MESSENGER')).toBe('/messages')
+      expect(getLandingPath('DEPO_KULLANICISI')).toBe('/warehouse')
+      expect(getLandingPath('OPERATOR')).toBe('/dashboard')
+      expect(ROUTE_ROLES.dashboard).not.toContain(UserRole.MESSENGER)
+      expect(ROUTE_ROLES.warehouse).not.toContain(UserRole.SUPERVISOR)
+    })
+  })
+
   describe('RoleGuard', () => {
-    it('should render children when user has required role', () => {
-      const mockUseAuthStore = vi.fn(() => ({
-        user: { role: 'ADMIN' },
-        isAuthenticated: true,
-      }))
-
-      vi.doMock('@/stores/authStore', () => ({
-        useAuthStore: mockUseAuthStore,
-      }))
-
+    it('renders children when the user has the required role', () => {
+      setUser('ADMIN')
       render(
         <RoleGuard requiredRole={UserRole.ADMIN}>
           <div>Protected Content</div>
         </RoleGuard>
       )
-
       expect(screen.getByText('Protected Content')).toBeInTheDocument()
     })
 
-    it('should show access denied when user lacks required role', () => {
-      const mockUseAuthStore = vi.fn(() => ({
-        user: { role: 'MESSENGER' },
-        isAuthenticated: true,
-      }))
-
-      vi.doMock('@/stores/authStore', () => ({
-        useAuthStore: mockUseAuthStore,
-      }))
-
+    it('shows access denied when the user lacks the required role', () => {
+      setUser('MESSENGER')
       render(
         <RoleGuard requiredRole={UserRole.ADMIN}>
           <div>Protected Content</div>
         </RoleGuard>
       )
-
-      expect(screen.getByText(/Erişim Yetkiniz Yok/)).toBeInTheDocument()
+      expect(screen.queryByText('Protected Content')).not.toBeInTheDocument()
+      expect(screen.getByText('Erişim Reddedildi')).toBeInTheDocument()
     })
 
-    it('should redirect to login when user is not authenticated', () => {
-      const mockUseAuthStore = vi.fn(() => ({
-        user: null,
-        isAuthenticated: false,
-      }))
+    it('denies roles outside an explicit list', () => {
+      setUser('SUPERVISOR')
+      render(
+        <RoleGuard requiredRole={[UserRole.DEPO_KULLANICISI, UserRole.ADMIN, UserRole.PRESIDENT]}>
+          <div>Warehouse</div>
+        </RoleGuard>
+      )
+      expect(screen.queryByText('Warehouse')).not.toBeInTheDocument()
+    })
 
-      vi.doMock('@/stores/authStore', () => ({
-        useAuthStore: mockUseAuthStore,
-      }))
-
+    it('asks for login when not authenticated', () => {
+      setUser(null)
       render(
         <RoleGuard requiredRole={UserRole.ADMIN}>
           <div>Protected Content</div>
         </RoleGuard>
       )
-
-      expect(screen.getByText(/Giriş gerekli/)).toBeInTheDocument()
+      expect(screen.getByText('Oturum Açmanız Gerekiyor')).toBeInTheDocument()
     })
   })
 
   describe('LoadingStates', () => {
-    it('should render loading spinner with default message', () => {
-      render(<LoadingSpinner />)
-      
-      expect(screen.getByText('Yükleniyor...')).toBeInTheDocument()
-      expect(screen.getByRole('status')).toBeInTheDocument()
-    })
-
-    it('should render loading spinner with custom message', () => {
-      render(<LoadingSpinner message="Veriler alınıyor..." />)
-      
+    it('renders page loading with a message', () => {
+      render(<PageLoading message="Veriler alınıyor..." />)
       expect(screen.getByText('Veriler alınıyor...')).toBeInTheDocument()
     })
 
-    it('should render loading button in normal state', () => {
+    it('renders a clickable loading button', () => {
       const handleClick = vi.fn()
-      
       render(
         <LoadingButton onClick={handleClick} loading={false}>
           Click Me
         </LoadingButton>
       )
-
       const button = screen.getByRole('button')
-      expect(button).toBeInTheDocument()
       expect(button).toHaveTextContent('Click Me')
-      expect(button).not.toBeDisabled()
-      
       fireEvent.click(button)
       expect(handleClick).toHaveBeenCalledOnce()
     })
 
-    it('should render loading button in loading state', () => {
+    it('disables the button while loading', () => {
       const handleClick = vi.fn()
-      
       render(
         <LoadingButton onClick={handleClick} loading={true}>
           Click Me
         </LoadingButton>
       )
-
       const button = screen.getByRole('button')
       expect(button).toBeDisabled()
-      expect(screen.getByRole('status')).toBeInTheDocument()
-      
       fireEvent.click(button)
       expect(handleClick).not.toHaveBeenCalled()
-    })
-
-    it('should apply custom styling to loading button', () => {
-      render(
-        <LoadingButton 
-          onClick={() => {}} 
-          loading={false}
-          variant="secondary"
-          className="custom-class"
-        >
-          Button
-        </LoadingButton>
-      )
-
-      const button = screen.getByRole('button')
-      expect(button).toHaveClass('custom-class')
-      expect(button).toHaveClass('btn-secondary')
     })
   })
 
   describe('ErrorBoundary', () => {
-    it('should render children when no error occurs', () => {
-      const GoodComponent = () => <div>Working Component</div>
-      
+    it('renders children when no error occurs', () => {
       render(
         <ErrorBoundary>
-          <GoodComponent />
+          <div>Working Component</div>
         </ErrorBoundary>
       )
-
       expect(screen.getByText('Working Component')).toBeInTheDocument()
     })
 
-    it('should catch and display errors', () => {
+    it('catches render errors without posting them anywhere', () => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch' as any)
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       const BadComponent = () => {
         throw new Error('Test error')
       }
-
-      // Mock console.error to avoid error output in test
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
       render(
         <ErrorBoundary>
@@ -169,149 +148,10 @@ describe('Component Unit Tests', () => {
         </ErrorBoundary>
       )
 
-      expect(screen.getByText('Bir hata oluştu')).toBeInTheDocument()
-      expect(screen.getByText('Sayfayı Yenile')).toBeInTheDocument()
-      
+      expect(screen.queryByText('Working Component')).not.toBeInTheDocument()
+      expect(fetchSpy).not.toHaveBeenCalled()
       consoleSpy.mockRestore()
-    })
-
-    it('should provide retry functionality', () => {
-      const BadComponent = () => {
-        throw new Error('Test error')
-      }
-
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-
-      render(
-        <ErrorBoundary>
-          <BadComponent />
-        </ErrorBoundary>
-      )
-
-      const retryButton = screen.getByText('Tekrar Dene')
-      expect(retryButton).toBeInTheDocument()
-      
-      fireEvent.click(retryButton)
-      // Error boundary should reset and try to render component again
-      
-      consoleSpy.mockRestore()
-    })
-  })
-
-  describe('Component Integration', () => {
-    it('should work together in complex scenarios', () => {
-      const ProtectedContent = () => (
-        <div>
-          <LoadingSpinner message="Loading protected data..." />
-          <LoadingButton onClick={() => {}} loading={false}>
-            Save Data
-          </LoadingButton>
-        </div>
-      )
-
-      render(
-        <ErrorBoundary>
-          <RoleGuard requiredRole={UserRole.ADMIN}>
-            <ProtectedContent />
-          </RoleGuard>
-        </ErrorBoundary>
-      )
-
-      expect(screen.getByText('Loading protected data...')).toBeInTheDocument()
-      expect(screen.getByText('Save Data')).toBeInTheDocument()
-    })
-  })
-
-  describe('Accessibility', () => {
-    it('should have proper ARIA attributes for loading states', () => {
-      render(<LoadingSpinner />)
-      
-      const spinner = screen.getByRole('status')
-      expect(spinner).toHaveAttribute('aria-label', 'Yükleniyor')
-    })
-
-    it('should have proper ARIA attributes for loading buttons', () => {
-      render(
-        <LoadingButton onClick={() => {}} loading={true}>
-          Submit
-        </LoadingButton>
-      )
-
-      const button = screen.getByRole('button')
-      expect(button).toHaveAttribute('aria-disabled', 'true')
-      expect(button).toHaveAttribute('aria-busy', 'true')
-    })
-
-    it('should be keyboard accessible', () => {
-      const handleClick = vi.fn()
-      
-      render(
-        <LoadingButton onClick={handleClick} loading={false}>
-          Button
-        </LoadingButton>
-      )
-
-      const button = screen.getByRole('button')
-      button.focus()
-      
-      fireEvent.keyDown(button, { key: 'Enter' })
-      expect(handleClick).toHaveBeenCalled()
-      
-      fireEvent.keyDown(button, { key: ' ' })
-      expect(handleClick).toHaveBeenCalledTimes(2)
-    })
-  })
-
-  describe('Dark Mode Support', () => {
-    it('should apply dark mode classes when enabled', () => {
-      // Mock dark mode context/state
-      Object.defineProperty(window, 'matchMedia', {
-        writable: true,
-        value: vi.fn().mockImplementation(query => ({
-          matches: query.includes('dark'),
-          media: query,
-          onchange: null,
-          addListener: vi.fn(),
-          removeListener: vi.fn(),
-          addEventListener: vi.fn(),
-          removeEventListener: vi.fn(),
-          dispatchEvent: vi.fn(),
-        })),
-      })
-
-      render(<LoadingSpinner />)
-      
-      // Component should handle dark mode styling
-      expect(screen.getByRole('status')).toBeInTheDocument()
-    })
-  })
-
-  describe('Performance', () => {
-    it('should not cause unnecessary re-renders', () => {
-      const renderCount = { current: 0 }
-      
-      const TestComponent = () => {
-        renderCount.current++
-        return <div>Render count: {renderCount.current}</div>
-      }
-
-      const { rerender } = render(
-        <ErrorBoundary>
-          <TestComponent />
-        </ErrorBoundary>
-      )
-
-      expect(screen.getByText('Render count: 1')).toBeInTheDocument()
-      
-      // Re-render with same props should not cause child re-render
-      rerender(
-        <ErrorBoundary>
-          <TestComponent />
-        </ErrorBoundary>
-      )
-      
-      // Should still be 1 if properly memoized/optimized
-      expect(screen.getByText(/Render count:/)).toBeInTheDocument()
+      fetchSpy.mockRestore()
     })
   })
 })

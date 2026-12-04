@@ -1,14 +1,72 @@
 import { useMemo } from 'react'
-import { IconLayer, PathLayer } from '@deck.gl/layers'
+import { IconLayer, PathLayer, ScatterplotLayer, TextLayer } from '@deck.gl/layers'
 import type { Layer } from '@deck.gl/core'
-import type { VehicleLocation, Vehicle } from '@/types'
 import type { VehicleDeckPoint, VehicleRouteSegment } from '@/types/vehicles'
-import { ROUTE_COLORS, ICON_MAPPING } from '@/types/vehicles'
+import { ICON_MAPPING } from '@/types/vehicles'
 
-interface VehicleWithLocation extends Vehicle {
-  lastLocation?: VehicleLocation
-  lastTelemetry?: any
+/*
+ * Kupon ve Mühür map palette (RGB from tailwind.config.js)
+ * navy markers with white plate labels, stamp red for alarms,
+ * navy dashed history trails, carbon outline for the selected vehicle.
+ */
+type RGBA = [number, number, number, number]
+const NAVY: RGBA = [14, 28, 64, 255] // navy-900
+const NAVY_TRAIL: RGBA = [14, 28, 64, 170]
+const STAMP: RGBA = [196, 38, 46, 255] // stamp-500
+const CARBON: RGBA = [75, 46, 131, 255] // carbon-700
+const OFFLINE: RGBA = [110, 115, 128, 255] // stock-500
+const WHITE: RGBA = [255, 255, 255, 255]
+
+// The atlas icons are drawn opaque; using them as masks lets the palette tint them.
+const MASKED_ICON_MAPPING = Object.fromEntries(
+  Object.entries(ICON_MAPPING).map(([key, value]) => [key, { ...value, mask: true }])
+)
+
+interface DashSegment {
+  vehicleId: string
+  path: [number, number][]
 }
+
+/** Splits a lng/lat path into dash sub-paths (deck.gl core has no dashed PathLayer without extensions). */
+function dashPath(vehicleId: string, path: [number, number][], dashM = 28, gapM = 18): DashSegment[] {
+  const out: DashSegment[] = []
+  if (path.length < 2) return out
+  const period = dashM + gapM
+  let offset = 0 // distance travelled along the whole path
+  let current: [number, number][] | null = [path[0]]
+  for (let i = 1; i < path.length; i++) {
+    const [lng1, lat1] = path[i - 1]
+    const [lng2, lat2] = path[i]
+    const kx = 111320 * Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180))
+    const dx = (lng2 - lng1) * kx
+    const dy = (lat2 - lat1) * 110540
+    const len = Math.hypot(dx, dy)
+    if (len === 0) continue
+    let t = 0
+    while (t < len) {
+      const phase = offset % period
+      const inDash = phase < dashM
+      const step = Math.min(len - t, inDash ? dashM - phase : period - phase)
+      t += step
+      offset += step
+      const f = t / len
+      const point: [number, number] = [lng1 + (lng2 - lng1) * f, lat1 + (lat2 - lat1) * f]
+      if (inDash) {
+        current = current ?? []
+        current.push(point)
+        if (offset % period >= dashM - 1e-6 || offset % period < 1e-6) {
+          if (current.length > 1) out.push({ vehicleId, path: current })
+          current = null
+        }
+      } else if (offset % period < 1e-6) {
+        current = [point]
+      }
+    }
+  }
+  if (current && current.length > 1) out.push({ vehicleId, path: current })
+  return out
+}
+
 
 interface UseVehicleDeckLayersOptions {
   vehiclePoints: VehicleDeckPoint[]
@@ -21,6 +79,8 @@ interface UseVehicleDeckLayersOptions {
   selectedVehicleId: string | null
   onVehicleClick?: (point: VehicleDeckPoint) => void
   onVehicleHover?: (point: VehicleDeckPoint | null, event: any) => void
+  /** Vehicles carrying an alarm (e.g. low fuel): drawn in stamp red */
+  alarmVehicleIds?: ReadonlySet<string>
 }
 
 // Helper functions exported for use in other hooks if needed
@@ -40,40 +100,52 @@ export function useVehicleDeckLayers({
   showTripsLayer = false,
   selectedVehicleId,
   onVehicleClick,
-  onVehicleHover
+  onVehicleHover,
+  alarmVehicleIds
 }: UseVehicleDeckLayersOptions): Layer[] {
+  const alarmKey = alarmVehicleIds ? Array.from(alarmVehicleIds).sort().join(',') : ''
+
   return useMemo(() => {
     if (!mapLoaded) return []
 
     const layers: Layer[] = []
 
-    // PathLayer for static route visualization
+    // History trails: navy dashed; the selected vehicle's trail is solid and heavier
     if (showRouteLayer && routeSegments.length > 0 && !showTripsLayer) {
+      const dashes = routeSegments
+        .filter((d) => d.vehicleId !== selectedVehicleId)
+        .flatMap((d) => dashPath(d.vehicleId, d.path))
       layers.push(
-        new PathLayer<VehicleRouteSegment>({
+        new PathLayer<DashSegment>({
           id: 'vehicle-routes',
-          data: routeSegments,
+          data: dashes,
           pickable: false,
           getPath: (d) => d.path,
-          widthMinPixels: 2,
-          widthMaxPixels: 8,
-          getWidth: (d) => (selectedVehicleId === d.vehicleId ? 6 : 3),
-          getColor: (d) => {
-            const base = ROUTE_COLORS[d.colorIndex % ROUTE_COLORS.length]
-            if (selectedVehicleId === d.vehicleId) {
-              return [base[0], base[1], base[2], 230]
-            }
-            return [base[0], base[1], base[2], 150]
-          },
-          capRounded: true,
+          widthUnits: 'pixels',
+          getWidth: 3,
+          getColor: NAVY_TRAIL,
+          capRounded: false,
           jointRounded: true,
-          parameters: { depthTest: false },
-          updateTriggers: {
-            getWidth: selectedVehicleId,
-            getColor: selectedVehicleId
-          }
+          parameters: { depthCompare: 'always' }
         })
       )
+      const selected = routeSegments.filter((d) => d.vehicleId === selectedVehicleId)
+      if (selected.length > 0) {
+        layers.push(
+          new PathLayer<VehicleRouteSegment>({
+            id: 'vehicle-routes-selected',
+            data: selected,
+            pickable: false,
+            getPath: (d) => d.path,
+            widthUnits: 'pixels',
+            getWidth: 4,
+            getColor: NAVY,
+            capRounded: true,
+            jointRounded: true,
+            parameters: { depthCompare: 'always' }
+          })
+        )
+      }
     }
 
     // TripsLayer for animated route playback (optional)
@@ -91,13 +163,10 @@ export function useVehicleDeckLayers({
           widthMinPixels: 3,
           widthMaxPixels: 10,
           getWidth: (d) => (selectedVehicleId === d.vehicleId ? 8 : 4),
-          getColor: (d) => {
-            const base = ROUTE_COLORS[d.colorIndex % ROUTE_COLORS.length]
-            return [base[0], base[1], base[2], 200]
-          },
+          getColor: (d) => (selectedVehicleId === d.vehicleId ? NAVY : NAVY_TRAIL),
           capRounded: true,
           jointRounded: true,
-          parameters: { depthTest: false },
+          parameters: { depthCompare: 'always' },
           updateTriggers: {
             getWidth: selectedVehicleId,
             getColor: selectedVehicleId
@@ -110,70 +179,72 @@ export function useVehicleDeckLayers({
     // Note: For clustering with many vehicles (50+), consider implementing
     // ScatterplotLayer with clustering or custom clustering algorithm
     if (showVehicleLayer && iconAtlas && vehiclePoints.length > 0) {
+      const isAlarm = (d: VehicleDeckPoint) => !!alarmVehicleIds?.has(d.vehicleId)
+      const markerColor = (d: VehicleDeckPoint): RGBA =>
+        isAlarm(d) ? STAMP : (d.status || 'ONLINE') === 'OFFLINE' ? OFFLINE : NAVY
+
+      // Carbon outline under the selected vehicle
+      const selectedPoints = vehiclePoints.filter((d) => d.vehicleId === selectedVehicleId)
+      if (selectedPoints.length > 0) {
+        layers.push(
+          new ScatterplotLayer<VehicleDeckPoint>({
+            id: 'vehicle-selected-ring',
+            data: selectedPoints,
+            pickable: false,
+            radiusUnits: 'pixels',
+            getRadius: 30,
+            stroked: true,
+            filled: true,
+            getFillColor: [255, 255, 255, 220],
+            getLineColor: CARBON,
+            lineWidthUnits: 'pixels',
+            getLineWidth: 3,
+            getPosition: (d) => d.position,
+            parameters: { depthCompare: 'always' }
+          })
+        )
+      }
+
       layers.push(
         new IconLayer<VehicleDeckPoint>({
           id: 'vehicle-icons',
           data: vehiclePoints,
           pickable: true,
-          iconAtlas,
-          iconMapping: ICON_MAPPING,
+          // Canvas is accepted at runtime; deck.gl v9 typings only list Texture | string
+          iconAtlas: iconAtlas as any,
+          iconMapping: MASKED_ICON_MAPPING as any,
           getIcon: (d) => {
-            // Select icon based on vehicle status and selection state
             const isSelected = selectedVehicleId === d.vehicleId
             const status = d.status || 'ONLINE'
-            
-            if (status === 'OFFLINE') {
-              return 'vehicleOffline'
-            }
-            if (isSelected) {
-              return 'vehicleSelected'
-            }
+            if (status === 'OFFLINE') return 'vehicleOffline'
+            if (isSelected) return 'vehicleSelected'
             return 'vehicle'
           },
           sizeScale: 1,
           sizeUnits: 'pixels',
           sizeMinPixels: 24,
           sizeMaxPixels: 64,
-          getSize: (d) => {
-            // Larger size for selected vehicles
-            return selectedVehicleId === d.vehicleId ? 56 : 40
-          },
+          getSize: (d) => (selectedVehicleId === d.vehicleId ? 48 : 36),
           getPosition: (d) => d.position,
-          getColor: (d) => {
-            // Use white color (255, 255, 255) to show pre-colored icons as-is
-            // The icons are already colored in the atlas, so white preserves the original colors
-            // For better visibility, we can use a slight tint based on vehicle status
-            const status = d.status || 'ONLINE'
-            
-            if (status === 'OFFLINE') {
-              // Keep gray icon as-is
-              return [255, 255, 255, 255]
-            }
-            
-            // Use white to preserve icon colors, but we can add a subtle tint
-            // Since icons are pre-colored, white preserves them best
-            return [255, 255, 255, 255]
-          },
+          getColor: markerColor,
           getAngle: (d) => {
-            // Rotate icon based on heading (0-360 degrees)
-            // Convert heading to icon rotation (deck.gl uses counter-clockwise)
+            // Rotate icon based on heading (deck.gl uses counter-clockwise)
             const heading = d.heading ?? 0
             return (360 - heading) % 360
           },
-          billboard: false, // Set to false so icons rotate with map
-          parameters: { 
-            depthTest: false,
+          billboard: false, // icons rotate with the map
+          parameters: {
+            depthCompare: 'always',
             blend: true,
-            blendFunc: [770, 771, 1, 771] // Standard alpha blending
+            blendColorSrcFactor: 'src-alpha',
+            blendColorDstFactor: 'one-minus-src-alpha',
+            blendAlphaSrcFactor: 'one',
+            blendAlphaDstFactor: 'one-minus-src-alpha'
           },
-          // Note: IconLayer doesn't support built-in clustering
-          // For clustering with many vehicles, consider using ScatterplotLayer
-          // or implementing custom clustering logic
           updateTriggers: {
             getIcon: [selectedVehicleId, vehiclePoints.map(v => v.status).join(',')],
             getSize: selectedVehicleId,
-            getColor: [selectedVehicleId, vehiclePoints.map(v => `${v.vehicleId}-${v.status}`).join(',')],
-            // Position updates are handled automatically by deck.gl when data changes
+            getColor: [alarmKey, vehiclePoints.map(v => `${v.vehicleId}-${v.status}`).join(',')]
           },
           onClick: (info) => {
             const point = info?.object as VehicleDeckPoint | undefined
@@ -186,6 +257,35 @@ export function useVehicleDeckLayers({
               const point = info?.object as VehicleDeckPoint | undefined
               onVehicleHover(point || null, info)
             }
+          }
+        })
+      )
+
+      // Plate label: white condensed caps on a navy (alarm: stamp red) plate
+      layers.push(
+        new TextLayer<VehicleDeckPoint>({
+          id: 'vehicle-plates',
+          data: vehiclePoints,
+          pickable: false,
+          getPosition: (d) => d.position,
+          getText: (d) => d.plateNumber.toLocaleUpperCase('tr-TR'),
+          getSize: 13,
+          sizeUnits: 'pixels',
+          fontFamily: '"Sofia Sans Condensed Variable", "Sofia Sans Condensed", system-ui, sans-serif',
+          fontWeight: 700,
+          characterSet: 'auto',
+          getColor: WHITE,
+          background: true,
+          getBackgroundColor: (d) =>
+            selectedVehicleId === d.vehicleId && !isAlarm(d) ? CARBON : markerColor(d),
+          backgroundPadding: [5, 2, 5, 2],
+          getPixelOffset: (d) => (selectedVehicleId === d.vehicleId ? [0, 34] : [0, 20]),
+          getTextAnchor: 'middle',
+          getAlignmentBaseline: 'top',
+          parameters: { depthCompare: 'always' },
+          updateTriggers: {
+            getPixelOffset: selectedVehicleId,
+            getBackgroundColor: [selectedVehicleId, alarmKey, vehiclePoints.map(v => v.status).join(',')]
           }
         })
       )
@@ -202,7 +302,9 @@ export function useVehicleDeckLayers({
     iconAtlas,
     selectedVehicleId,
     onVehicleClick,
-    onVehicleHover
+    onVehicleHover,
+    alarmKey,
+    alarmVehicleIds
   ])
 }
 

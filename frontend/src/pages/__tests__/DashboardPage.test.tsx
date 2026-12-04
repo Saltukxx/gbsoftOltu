@@ -1,6 +1,7 @@
 import { describe, it, beforeEach, vi, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { DashboardPageContent } from '../DashboardPage'
 import type { DashboardSummary, DashboardMetricsResponse, DashboardEmissionsResponse } from '@/types'
 import { apiClient } from '@/services/api'
@@ -44,7 +45,7 @@ const summaryResponse: DashboardSummary = {
         day: new Date().toISOString(),
         slot: 'MORNING',
         status: 'ACTIVE',
-        employee: { user: { firstName: 'Ayşe', lastName: 'Yılmaz' } },
+        employee: { user: { id: 'user-1', firstName: 'Ayşe', lastName: 'Yılmaz', email: 'ayse@example.com' } } as any,
       },
     ],
   },
@@ -159,7 +160,9 @@ const renderWithClient = () => {
 
   return render(
     <QueryClientProvider client={client}>
-      <DashboardPageContent />
+      <MemoryRouter>
+        <DashboardPageContent />
+      </MemoryRouter>
     </QueryClientProvider>
   )
 }
@@ -180,12 +183,22 @@ describe('DashboardPageContent', () => {
     })
   })
 
-  it('renders dashboard stats and trend insights from live API data', async () => {
+  it('renders the coupon strip, stamps exceptions and draws real trends', async () => {
     renderWithClient()
 
-    expect(await screen.findByText('Aktif Vardiyalar')).toBeInTheDocument()
-    expect(screen.getByText('Araç Durumu')).toBeInTheDocument()
-    expect(await screen.findByText('Vardiya Verimliliği (%)')).toBeInTheDocument()
-    expect(screen.getByRole('img', { name: /vardiya verimlilik trendi/i })).toBeInTheDocument()
+    // coupon strip
+    expect(await screen.findByRole('region', { name: 'Bugünün özeti' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Vardiya' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Filo' })).toBeInTheDocument()
+    // 1 critical alert => KRİTİK stamp on the alerts coupon
+    expect(screen.getAllByText('Kritik').length).toBeGreaterThan(0)
+    // coupon books with live rows
+    expect(screen.getByText('Ayşe Yılmaz')).toBeInTheDocument()
+    expect(screen.getByText('34 ABC 123')).toBeInTheDocument()
+    expect(screen.getByText('Ani hızlanma')).toBeInTheDocument()
+    // trends come from the metrics endpoint
+    expect(await screen.findByRole('img', { name: /Günlük vardiya verimliliği/ })).toBeInTheDocument()
+    // no invented comparison figures
+    expect(screen.queryByText(/geçen haftaya göre/)).not.toBeInTheDocument()
   })
 })

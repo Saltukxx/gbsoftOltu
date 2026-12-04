@@ -1,35 +1,44 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import { websocketService } from '@/services/websocketService'
 import { useAuthStore } from '@/stores/authStore'
-import {
-  MessageCircle,
-  Mic,
-  MicOff,
-  Play,
-  Pause,
-  Send,
-  Download,
-  Volume2,
-  Clock,
-  User,
-  Search,
-  MoreVertical,
-  Archive,
-  Trash2,
-  AlertTriangle,
-  Plus,
-  X,
-  ArrowLeft,
-  Check,
-  CheckCheck
-} from 'lucide-react'
+import { Mic, Square, Play, Pause, Send, Search, Plus, X, ArrowLeft, RotateCw, WifiOff } from 'lucide-react'
+import clsx from 'clsx'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
-import { RoleGuard, UserRole, usePermission } from '@/components/guards/RoleGuard'
-import { LoadingSpinner, PageLoading, LoadingButton } from '@/components/ui/LoadingStates'
+import { RoleGuard } from '@/components/guards/RoleGuard'
+import { LoadingSpinner, PageLoading } from '@/components/ui/LoadingStates'
 import { useToast, useNetworkStatus } from '@/components/ui/Toast'
-import type { Message, User as UserType } from '@/types'
+import { EmptyLine, PageHeader, Stamp } from '@/components/ui/Coupon'
+import { CouponDialog } from '@/components/tasks/CouponDialog'
+import { MessageSlip } from '@/components/messages/MessageSlip'
+import { formatDuration, formatMessageTime, roleLabel } from '@/components/messages/messageFormat'
+import type { Message } from '@/types'
+import { ROUTE_ROLES } from '@/utils/roleAccess'
+import { getErrorMessage } from '@/utils/errors'
+
+interface Contact {
+  id: string
+  firstName: string
+  lastName: string
+  role?: string
+}
+
+// C3: conversationId is the other user's id
+interface Conversation {
+  conversationId: string
+  otherUser: Contact
+  lastMessage?: Message
+  unreadCount: number
+}
+
+const extensionForMime = (mime: string) => {
+  if (mime.includes('webm')) return 'webm'
+  if (mime.includes('ogg')) return 'ogg'
+  if (mime.includes('mp4') || mime.includes('aac')) return 'm4a'
+  if (mime.includes('mpeg')) return 'mp3'
+  return 'wav'
+}
 
 interface AudioRecording {
   blob: Blob
@@ -38,7 +47,9 @@ interface AudioRecording {
 }
 
 function MessagesPageContent() {
+  // Selected conversation = id of the other user (C3)
   const [selectedConversation, setSelectedConversation] = useState<string | null>(null)
+  const [selectedContact, setSelectedContact] = useState<Contact | null>(null)
   const [newMessage, setNewMessage] = useState('')
   const [isRecording, setIsRecording] = useState(false)
   const [audioRecording, setAudioRecording] = useState<AudioRecording | null>(null)
@@ -52,6 +63,8 @@ function MessagesPageContent() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const audioChunksRef = useRef<Blob[]>([])
   const audioElementsRef = useRef<Map<string, HTMLAudioElement>>(new Map())
+  const audioObjectUrlsRef = useRef<Map<string, string>>(new Map())
+  const recordingStartRef = useRef<number>(0)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   
   const { user } = useAuthStore()
@@ -64,7 +77,7 @@ function MessagesPageContent() {
     queryKey: ['conversations'],
     queryFn: async () => {
       try {
-        return await apiClient.get<{ success: boolean; data: any[] }>('/api/messages/conversations')
+        return await apiClient.get<{ success: boolean; data: Conversation[] }>('/api/messages/conversations')
       } catch (err: any) {
         if (err?.code === 'ECONNREFUSED' || !err?.response) {
           throw new Error('Sunucuya bağlanılamıyor')
@@ -82,31 +95,30 @@ function MessagesPageContent() {
       }
       return failureCount < 2
     },
-    onError: (error: any) => {
-      if (!error?.message?.includes('Sunucuya bağlanılamıyor')) {
-        toast.error('Konuşmalar alınamadı', error.message)
-      }
-    }
+    meta: { errorTitle: 'Konuşmalar alınamadı' },
   })
 
   const conversations = conversationsResponse?.data
 
-  // Fetch users for starting new conversations
-  const { data: usersResponse } = useQuery({
-    queryKey: ['users', userSearchTerm],
-    queryFn: () => apiClient.get<{ success: boolean; data: any[] }>('/api/employees'),
+  // Contacts for starting new conversations (any authenticated user, C3)
+  const { data: contactsResponse, isLoading: isLoadingContacts } = useQuery({
+    queryKey: ['message-contacts'],
+    queryFn: () => apiClient.get<{ success: boolean; data: Contact[] }>('/api/messages/contacts'),
     enabled: showUserSelector,
-    retry: 2,
+    staleTime: 5 * 60 * 1000,
+    meta: { errorTitle: 'Kişiler alınamadı' },
   })
 
-  const users = usersResponse?.data?.map((emp: any) => emp.user).filter((u: UserType) => u.id !== user?.id) || []
+  const contacts = (contactsResponse?.data || []).filter((c) => c.id !== user?.id)
 
   // Fetch messages for selected conversation - optimized
   const { data: messagesResponse } = useQuery({
     queryKey: ['messages', selectedConversation],
     queryFn: async () => {
       try {
-        return await apiClient.get<{ success: boolean; data: Message[] }>(`/api/messages?conversationId=${selectedConversation}`)
+        return await apiClient.get<{ success: boolean; data: { messages: Message[]; pagination: any } }>(
+          `/api/messages?withUserId=${selectedConversation}&limit=100`
+        )
       } catch (err: any) {
         if (err?.code === 'ECONNREFUSED' || !err?.response) {
           throw new Error('Sunucuya bağlanılamıyor')
@@ -123,14 +135,25 @@ function MessagesPageContent() {
       }
       return failureCount < 1
     },
-    onError: (error: any) => {
-      if (!error?.message?.includes('Sunucuya bağlanılamıyor')) {
-        toast.error('Mesajlar alınamadı', error.message)
-      }
-    }
+    meta: { errorTitle: 'Mesajlar alınamadı' },
   })
 
-  const messages = messagesResponse?.data
+  const messages = messagesResponse?.data?.messages
+
+  // Mark received unread messages of the open thread as read
+  useEffect(() => {
+    if (!messages || !user?.id || !isOnline) return
+    const unread = messages.filter((m) => m.receiverId === user.id && !m.isRead).slice(0, 50)
+    if (unread.length === 0) return
+    let cancelled = false
+    Promise.allSettled(unread.map((m) => apiClient.patch(`/api/messages/${m.id}/read`))).then(() => {
+      if (cancelled) return
+      queryClient.invalidateQueries({ queryKey: ['conversations'] })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [messages, user?.id, isOnline, queryClient])
 
   // Send message mutation
   const sendMessageMutation = useMutation({
@@ -145,30 +168,49 @@ function MessagesPageContent() {
       toast.success('Mesaj gönderildi')
     },
     onError: (error: any) => {
-      toast.error('Mesaj gönderilemedi', error.message)
+      toast.error('Mesaj gönderilemedi', getErrorMessage(error))
     }
   })
 
-  // WebSocket integration
+  // WebSocket integration. Payload: { type: 'new_message', message, timestamp } (C3)
+  const selectedConversationRef = useRef(selectedConversation)
+  selectedConversationRef.current = selectedConversation
+  const toastRef = useRef(toast)
+  toastRef.current = toast
+
   useEffect(() => {
-    const handleNewMessage = (message: Message) => {
-      queryClient.invalidateQueries({ queryKey: ['messages'] })
+    const handleNewMessage = (payload: any) => {
+      const message: Message | undefined = payload?.message
       queryClient.invalidateQueries({ queryKey: ['conversations'] })
-      
-      if (selectedConversation !== message.conversationId && isOnline) {
-        toast.info('Yeni mesaj', `${message.sender.firstName} ${message.sender.lastName}`)
+      if (!message) return
+
+      // The conversation is identified by the other participant
+      const otherUserId = message.senderId === user?.id ? message.receiverId : message.senderId
+      queryClient.invalidateQueries({ queryKey: ['messages', otherUserId] })
+
+      if (selectedConversationRef.current !== otherUserId && message.sender) {
+        toastRef.current.info('Yeni mesaj', `${message.sender.firstName} ${message.sender.lastName}`)
       }
     }
 
-    if (isOnline) {
-      websocketService.subscribeToMessages()
-      websocketService.onNewMessage(handleNewMessage)
-    }
+    websocketService.subscribeToMessages()
+    websocketService.onNewMessage(handleNewMessage)
 
     return () => {
+      websocketService.offNewMessage(handleNewMessage)
       websocketService.unsubscribeFromMessages()
     }
-  }, [selectedConversation, queryClient])
+  }, [queryClient, user?.id])
+
+  // Release audio object URLs on unmount
+  useEffect(() => {
+    const audioElements = audioElementsRef.current
+    const objectUrls = audioObjectUrlsRef.current
+    return () => {
+      audioElements.forEach((audio) => audio.pause())
+      objectUrls.forEach((url) => URL.revokeObjectURL(url))
+    }
+  }, [])
 
   // Auto-scroll to bottom
   useEffect(() => {
@@ -189,6 +231,7 @@ function MessagesPageContent() {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       const mediaRecorder = new MediaRecorder(stream)
       audioChunksRef.current = []
+      recordingStartRef.current = Date.now()
       
       mediaRecorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
@@ -197,16 +240,17 @@ function MessagesPageContent() {
       }
 
       mediaRecorder.onstop = () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/wav' })
+        // Use the recorder's real container type (usually audio/webm;codecs=opus)
+        const mimeType = mediaRecorder.mimeType || 'audio/webm'
+        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType })
         const audioUrl = URL.createObjectURL(audioBlob)
-        const audio = new Audio(audioUrl)
-        audio.onloadedmetadata = () => {
-          setAudioRecording({
-            blob: audioBlob,
-            url: audioUrl,
-            duration: audio.duration
-          })
-        }
+        // MediaRecorder webm blobs report duration=Infinity, so measure wall-clock time
+        const duration = Math.max(1, Math.round((Date.now() - recordingStartRef.current) / 1000))
+        setAudioRecording({
+          blob: audioBlob,
+          url: audioUrl,
+          duration
+        })
         stream.getTracks().forEach(track => track.stop())
       }
 
@@ -225,7 +269,23 @@ function MessagesPageContent() {
     }
   }
 
-  const playAudio = (audioUrl: string, messageId: string) => {
+  // Audio endpoint requires the Bearer token, so fetch it as a blob (follows S3 redirects)
+  const resolveAudioSource = async (audioUrl: string): Promise<string> => {
+    if (audioUrl.startsWith('blob:')) return audioUrl
+    const cached = audioObjectUrlsRef.current.get(audioUrl)
+    if (cached) return cached
+    const blob = await apiClient.get<Blob>(audioUrl, { responseType: 'blob' })
+    const objectUrl = URL.createObjectURL(blob)
+    audioObjectUrlsRef.current.set(audioUrl, objectUrl)
+    return objectUrl
+  }
+
+  const playAudio = async (audioUrl: string | undefined, messageId: string) => {
+    if (!audioUrl) {
+      toast.error('Ses kaydı bulunamadı')
+      return
+    }
+
     audioElementsRef.current.forEach((audio, id) => {
       if (id !== messageId) {
         audio.pause()
@@ -235,7 +295,12 @@ function MessagesPageContent() {
 
     let audio = audioElementsRef.current.get(messageId)
     if (!audio) {
-      audio = new Audio(audioUrl)
+      try {
+        audio = new Audio(await resolveAudioSource(audioUrl))
+      } catch (error) {
+        toast.error('Ses kaydı yüklenemedi', getErrorMessage(error))
+        return
+      }
       audioElementsRef.current.set(messageId, audio)
       audio.onended = () => setPlayingAudio(null)
     }
@@ -255,12 +320,12 @@ function MessagesPageContent() {
     }
 
     const formData = new FormData()
-    formData.append('conversationId', selectedConversation)
+    formData.append('receiverId', selectedConversation)
     formData.append('type', audioRecording ? 'VOICE' : 'TEXT')
     
     if (audioRecording) {
-      formData.append('audioFile', audioRecording.blob, 'voice-message.wav')
-      formData.append('duration', audioRecording.duration.toString())
+      formData.append('audioFile', audioRecording.blob, `voice-message.${extensionForMime(audioRecording.blob.type)}`)
+      formData.append('duration', Math.round(audioRecording.duration).toString())
     } else {
       formData.append('content', newMessage)
     }
@@ -268,33 +333,20 @@ function MessagesPageContent() {
     sendMessageMutation.mutate(formData)
   }
 
-  const formatTime = (date: Date | string) => {
-    const d = new Date(date)
-    const now = new Date()
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-    const messageDate = new Date(d.getFullYear(), d.getMonth(), d.getDate())
-    
-    if (messageDate.getTime() === today.getTime()) {
-      return d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
-    }
-    return d.toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' })
-  }
-
-  const formatDuration = (seconds: number) => {
-    const mins = Math.floor(seconds / 60)
-    const secs = Math.floor(seconds % 60)
-    return `${mins}:${secs.toString().padStart(2, '0')}`
-  }
 
   // Memoize filtered conversations
   const filteredConversations = useMemo(() => {
     if (!conversations) return []
     return conversations.filter(conv => {
       if (messageFilter === 'unread' && conv.unreadCount === 0) return false
-      if (messageFilter === 'urgent' && conv.priority !== 'HIGH' && conv.priority !== 'URGENT') return false
-      if (searchTerm && !conv.participants.some((p: UserType) => 
-        `${p.firstName} ${p.lastName}`.toLowerCase().includes(searchTerm.toLowerCase())
-      )) return false
+      const priority = conv.lastMessage?.priority
+      if (messageFilter === 'urgent' && priority !== 'HIGH' && priority !== 'URGENT') return false
+      if (
+        searchTerm &&
+        !`${conv.otherUser?.firstName ?? ''} ${conv.otherUser?.lastName ?? ''}`
+          .toLowerCase()
+          .includes(searchTerm.toLowerCase())
+      ) return false
       return true
     })
   }, [conversations, messageFilter, searchTerm])
@@ -305,474 +357,388 @@ function MessagesPageContent() {
 
   if (error) {
     return (
-      <div className="card p-8">
-        <div className="flex flex-col items-center space-y-4">
-          <AlertTriangle className="w-12 h-12 text-red-500" />
-          <div className="text-center">
-            <h3 className="text-lg font-semibold text-gray-900">Mesajlar Yüklenemedi</h3>
-            <p className="text-sm text-gray-500 mt-1">Lütfen tekrar deneyin.</p>
-          </div>
-          <button 
-            onClick={() => queryClient.invalidateQueries({ queryKey: ['conversations'] })}
-            className="btn btn-primary"
-          >
-            Tekrar Dene
-          </button>
-        </div>
+      <div className="coupon max-w-xl p-6">
+        <Stamp tone="red" tilt size="lg">Bağlantı yok</Stamp>
+        <h2 className="mt-4 font-cond text-xl font-extrabold uppercase">Mesajlar yüklenemedi</h2>
+        <p className="mt-1 text-stock-600">Sunucuya ulaşılamadı. Bağlantınızı kontrol edip yeniden deneyin.</p>
+        <button
+          type="button"
+          onClick={() => queryClient.invalidateQueries({ queryKey: ['conversations'] })}
+          className="btn-secondary mt-5 h-11"
+        >
+          <RotateCw className="h-4 w-4" aria-hidden="true" />
+          Tekrar dene
+        </button>
       </div>
     )
   }
 
-  const selectedConv = filteredConversations.find(c => c.id === selectedConversation)
+  // Other participant of the open thread (from the list, or picked from contacts)
+  const selectedPeer: Contact | null =
+    conversations?.find((c) => c.conversationId === selectedConversation)?.otherUser ??
+    (selectedContact?.id === selectedConversation ? selectedContact : null)
+
+  const openConversation = (contact: Contact) => {
+    setSelectedConversation(contact.id)
+    setSelectedContact(contact)
+    setShowConversations(false)
+  }
+
+  const closePicker = () => {
+    setShowUserSelector(false)
+    setUserSearchTerm('')
+  }
+
+  const threadOpen = !!selectedConversation
+  const filters: { id: typeof messageFilter; label: string }[] = [
+    { id: 'all', label: 'Tümü' },
+    { id: 'unread', label: 'Okunmamış' },
+    { id: 'urgent', label: 'Acil' },
+  ]
+  const visibleContacts = contacts.filter(
+    (u) => !userSearchTerm || `${u.firstName} ${u.lastName}`.toLowerCase().includes(userSearchTerm.toLowerCase())
+  )
 
   return (
-    <div className="h-[calc(100vh-8rem)] flex flex-col">
-      {/* Header */}
-      <div className="mb-4">
-        <h1 className="text-2xl font-bold text-gray-900">Mesajlar</h1>
+    <div className="flex flex-col">
+      <div className={clsx(threadOpen && !showConversations && 'max-lg:hidden')}>
+        <PageHeader
+          title="Mesajlar"
+          meta="Birebir yazılı ve sesli mesajlar"
+          actions={
+            <button type="button" onClick={() => setShowUserSelector(true)} className="btn-secondary h-11 sm:h-10">
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Yeni mesaj
+            </button>
+          }
+        />
       </div>
 
-      {/* Network Status */}
       {!isOnline && (
-        <div className="mb-4 bg-orange-50 border border-orange-200 rounded-lg p-3">
-          <div className="flex items-center text-sm text-orange-800">
-            <AlertTriangle className="w-4 h-4 mr-2" />
-            <span>İnternet bağlantısı yok</span>
-          </div>
+        <div className="coupon mb-4 flex items-center gap-3 px-4 py-3" role="status">
+          <WifiOff className="h-5 w-5 shrink-0 text-ochre-600" aria-hidden="true" />
+          <p>
+            <strong className="font-semibold">İnternet bağlantısı yok.</strong>{' '}
+            <span className="text-stock-600">Bağlantı gelene kadar mesaj gönderilemez.</span>
+          </p>
         </div>
       )}
 
-      {/* Main Container */}
-      <div className="flex-1 flex overflow-hidden bg-white rounded-lg border border-gray-200 shadow-sm">
-        {/* Conversations Sidebar */}
-        <div className={`
-          w-full lg:w-80 xl:w-96 border-r border-gray-200 flex flex-col bg-white
-          ${showConversations ? 'flex' : 'hidden lg:flex'}
-        `}>
-          {/* Sidebar Header */}
-          <div className="p-4 border-b border-gray-200">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-lg font-semibold text-gray-900">Konuşmalar</h2>
-              <button
-                onClick={() => setShowUserSelector(true)}
-                className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-              >
-                <Plus className="w-5 h-5 text-gray-600" />
-              </button>
-            </div>
-            
-            <div className="relative mb-3">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
-              <input
-                type="text"
-                placeholder="Ara..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-              />
-            </div>
+      <div
+        className={clsx(
+          'coupon flex overflow-hidden lg:grid lg:h-[calc(100dvh-9.5rem)] lg:min-h-[32rem] lg:grid-cols-[22rem_minmax(0,1fr)] xl:grid-cols-[24rem_minmax(0,1fr)]',
+          threadOpen && 'max-lg:h-[calc(100dvh-10.25rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-lg:min-h-[22rem]'
+        )}
+      >
+        {/* Conversation book */}
+        <section
+          aria-label="Konuşmalar"
+          className={clsx(
+            'min-h-0 w-full flex-col lg:flex lg:border-r lg:border-navy-900',
+            showConversations ? 'flex' : 'hidden'
+          )}
+        >
+          <header className="coupon-head">
+            <h2>Konuşmalar</h2>
+            <span className="text-sm text-stock-600">
+              <span className="figure text-[15px]">{conversations?.length ?? 0}</span> kişi
+            </span>
+          </header>
 
-            <div className="flex gap-2">
-              {['all', 'unread', 'urgent'].map((filter) => (
+          <div className="space-y-3 border-b border-navy-900 px-4 py-3">
+            <div>
+              <label htmlFor="conversation-search" className="sr-only">
+                Konuşmalarda ara
+              </label>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stock-500" aria-hidden="true" />
+                <input
+                  id="conversation-search"
+                  type="search"
+                  placeholder="Kişi ara"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="input h-11 pl-9 sm:h-10"
+                />
+              </div>
+            </div>
+            <div role="group" aria-label="Konuşma filtresi" className="flex">
+              {filters.map((f, i) => (
                 <button
-                  key={filter}
-                  onClick={() => setMessageFilter(filter as any)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                    messageFilter === filter
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                  }`}
+                  key={f.id}
+                  type="button"
+                  aria-pressed={messageFilter === f.id}
+                  onClick={() => setMessageFilter(f.id)}
+                  className={clsx(
+                    'h-11 flex-1 border border-navy-900 font-cond text-sm font-bold uppercase tracking-[0.06em] transition-colors sm:h-9',
+                    i > 0 && '-ml-px',
+                    messageFilter === f.id ? 'bg-navy-900 text-white' : 'bg-coupon text-navy-900 hover:bg-navy-50'
+                  )}
                 >
-                  {filter === 'all' ? 'Tümü' : filter === 'unread' ? 'Okunmamış' : 'Acil'}
+                  {f.label}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Conversations List */}
-          <div className="flex-1 overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto">
             {filteredConversations.length > 0 ? (
-              filteredConversations.map((conv) => {
-                const otherUser = conv.participants.find((p: UserType) => p.id !== user?.id)
-                const isSelected = selectedConversation === conv.id
-                
-                return (
-                  <div
-                    key={conv.id}
-                    onClick={() => {
-                      setSelectedConversation(conv.id)
-                      setShowConversations(false)
-                    }}
-                    className={`
-                      px-4 py-3 border-b border-gray-100 cursor-pointer transition-colors
-                      hover:bg-gray-50
-                      ${isSelected ? 'bg-blue-50' : ''}
-                    `}
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-12 h-12 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0">
-                        <span className="text-white font-medium text-sm">
-                          {otherUser ? `${otherUser.firstName[0]}${otherUser.lastName[0]}` : 'U'}
+              <ul>
+                {filteredConversations.map((conv) => {
+                  const otherUser = conv.otherUser
+                  const isSelected = selectedConversation === conv.conversationId
+                  const name = otherUser ? `${otherUser.firstName} ${otherUser.lastName}` : 'Bilinmeyen'
+                  return (
+                    <li key={conv.conversationId} className="book-row">
+                      <button
+                        type="button"
+                        onClick={() => openConversation(conv.otherUser)}
+                        aria-current={isSelected ? 'true' : undefined}
+                        className={clsx(
+                          'grid min-h-[64px] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-4 py-2.5 text-left transition-colors',
+                          isSelected ? 'bg-navy-50' : 'hover:bg-stock-50'
+                        )}
+                      >
+                        <span className="min-w-0 truncate">
+                          <span className={clsx('font-semibold', isSelected && 'underline decoration-navy-900 underline-offset-4')}>
+                            {name}
+                          </span>
+                          {otherUser?.role && <span className="ml-2 text-sm text-stock-600">{roleLabel(otherUser.role)}</span>}
                         </span>
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between mb-1">
-                          <p className="text-sm font-semibold text-gray-900 truncate">
-                            {otherUser ? `${otherUser.firstName} ${otherUser.lastName}` : 'Bilinmeyen'}
-                          </p>
-                          {conv.lastMessage && (
-                            <span className="text-xs text-gray-500 ml-2">
-                              {formatTime(conv.lastMessage.timestamp || conv.lastTimestamp)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <p className="text-sm text-gray-600 truncate">
-                            {conv.lastMessage?.type === 'VOICE' ? (
-                              <span className="flex items-center gap-1">
-                                <Volume2 className="w-3 h-3" />
-                                Sesli mesaj
-                              </span>
-                            ) : (
-                              conv.lastMessage?.content || 'Mesaj yok'
-                            )}
-                          </p>
-                          {conv.unreadCount > 0 && (
-                            <span className="bg-blue-600 text-white text-xs font-semibold rounded-full px-2 py-0.5 min-w-[20px] text-center">
-                              {conv.unreadCount}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )
-              })
+                        {conv.lastMessage ? (
+                          <span className="figure text-[13px]">
+                            {formatMessageTime(conv.lastMessage.timestamp || conv.lastMessage.createdAt)}
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+                        <span className="min-w-0 truncate text-sm text-stock-700">
+                          {conv.lastMessage?.type === 'VOICE' ? 'Sesli mesaj' : conv.lastMessage?.content || 'Mesaj yok'}
+                        </span>
+                        {conv.unreadCount > 0 ? (
+                          <Stamp tone="carbon" className="justify-self-end">
+                            <span className="sr-only">Okunmamış: </span>
+                            {conv.unreadCount}
+                          </Stamp>
+                        ) : (
+                          <span />
+                        )}
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
             ) : (
-              <div className="flex flex-col items-center justify-center h-full p-8 text-center">
-                <MessageCircle className="w-16 h-16 text-gray-300 mb-4" />
-                <p className="text-sm font-medium text-gray-900 mb-1">Henüz konuşma yok</p>
-                <button
-                  onClick={() => setShowUserSelector(true)}
-                  className="mt-4 text-sm text-blue-600 hover:text-blue-700 font-medium"
-                >
+              <div className="px-4 py-6">
+                <p className="text-[15px] text-stock-600">
+                  {conversations && conversations.length > 0 ? 'Bu filtreye uyan konuşma yok.' : 'Henüz konuşma yok'}
+                </p>
+                <button type="button" onClick={() => setShowUserSelector(true)} className="btn-secondary mt-4 h-11 sm:h-10">
                   Yeni mesaj başlat
                 </button>
               </div>
             )}
           </div>
-        </div>
+        </section>
 
-        {/* Messages Area */}
-        <div className="flex-1 flex flex-col bg-gray-50">
+        {/* Thread */}
+        <section
+          aria-label={selectedPeer ? `${selectedPeer.firstName} ${selectedPeer.lastName} ile konuşma` : 'Konuşma'}
+          className={clsx('min-h-0 w-full flex-col bg-stock-50 lg:flex', showConversations ? 'hidden' : 'flex')}
+        >
           {selectedConversation ? (
             <>
-              {/* Chat Header */}
-              <div className="bg-white border-b border-gray-200 px-4 py-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3 flex-1 min-w-0">
-                    <button
-                      onClick={() => {
-                        setShowConversations(true)
-                        setSelectedConversation(null)
-                      }}
-                      className="lg:hidden p-2 -ml-2 hover:bg-gray-100 rounded-lg"
-                    >
-                      <ArrowLeft className="w-5 h-5 text-gray-600" />
-                    </button>
-                    {selectedConv && (
-                      <>
-                        <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0">
-                          <span className="text-white font-medium text-sm">
-                            {selectedConv.participants
-                              .filter((p: UserType) => p.id !== user?.id)[0] 
-                              ? `${selectedConv.participants.filter((p: UserType) => p.id !== user?.id)[0].firstName[0]}${selectedConv.participants.filter((p: UserType) => p.id !== user?.id)[0].lastName[0]}`
-                              : 'U'}
-                          </span>
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <h3 className="text-base font-semibold text-gray-900 truncate">
-                            {selectedConv.participants
-                              .filter((p: UserType) => p.id !== user?.id)
-                              .map((p: UserType) => `${p.firstName} ${p.lastName}`)
-                              .join(', ')}
-                          </h3>
-                        </div>
-                      </>
-                    )}
+              <header className="flex items-center gap-2 border-b border-navy-900 bg-coupon px-2 py-1.5 lg:px-4 lg:py-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowConversations(true)
+                    setSelectedConversation(null)
+                    setSelectedContact(null)
+                  }}
+                  className="btn-ghost h-11 w-11 shrink-0 px-0 lg:hidden"
+                  aria-label="Konuşmalara dön"
+                >
+                  <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+                </button>
+                {selectedPeer && (
+                  <div className="min-w-0">
+                    <h2 className="label-caps truncate text-base">
+                      {selectedPeer.firstName} {selectedPeer.lastName}
+                    </h2>
+                    {selectedPeer.role && <p className="truncate text-sm text-stock-600">{roleLabel(selectedPeer.role)}</p>}
                   </div>
-                  <button className="p-2 hover:bg-gray-100 rounded-lg">
-                    <MoreVertical className="w-5 h-5 text-gray-600" />
-                  </button>
-                </div>
-              </div>
+                )}
+              </header>
 
-              {/* Messages */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5">
                 {messages && messages.length > 0 ? (
-                  [...messages].reverse().map((message) => {
-                    const isOwn = message.sender.id === user?.id
-                    
-                    return (
-                      <div
+                  <ol className="space-y-3" aria-label="Mesajlar">
+                    {[...messages].reverse().map((message) => (
+                      <MessageSlip
                         key={message.id}
-                        className={`flex ${isOwn ? 'justify-end' : 'justify-start'}`}
-                      >
-                        <div className={`max-w-[75%] sm:max-w-md ${isOwn ? 'flex flex-col items-end' : 'flex flex-col items-start'}`}>
-                          {!isOwn && (
-                            <span className="text-xs text-gray-500 mb-1 px-1">
-                              {message.sender.firstName} {message.sender.lastName}
-                            </span>
-                          )}
-                          <div
-                            className={`rounded-2xl px-4 py-2 ${
-                              isOwn
-                                ? 'bg-blue-600 text-white rounded-br-md'
-                                : 'bg-white text-gray-900 border border-gray-200 rounded-bl-md'
-                            }`}
-                          >
-                            {message.type === 'VOICE' ? (
-                              <div className="flex items-center gap-3 min-w-[200px]">
-                                <button
-                                  onClick={() => playAudio(message.audioUrl!, message.id)}
-                                  className={`p-2 rounded-full ${
-                                    isOwn 
-                                      ? 'bg-blue-700 hover:bg-blue-800' 
-                                      : 'bg-gray-100 hover:bg-gray-200'
-                                  }`}
-                                >
-                                  {playingAudio === message.id ? (
-                                    <Pause className={`w-4 h-4 ${isOwn ? 'text-white' : 'text-gray-700'}`} />
-                                  ) : (
-                                    <Play className={`w-4 h-4 ${isOwn ? 'text-white' : 'text-gray-700'}`} />
-                                  )}
-                                </button>
-                                <div className="flex-1">
-                                  <div className={`h-1 rounded-full ${isOwn ? 'bg-blue-500' : 'bg-gray-200'}`}>
-                                    <div className={`h-full rounded-full ${isOwn ? 'bg-white' : 'bg-blue-600'} w-1/3`}></div>
-                                  </div>
-                                  <p className={`text-xs mt-1 ${isOwn ? 'text-blue-100' : 'text-gray-500'}`}>
-                                    {formatDuration(message.duration || 0)}
-                                  </p>
-                                </div>
-                              </div>
-                            ) : (
-                              <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
-                                {message.content}
-                              </p>
-                            )}
-                          </div>
-                          <div className={`flex items-center gap-1 mt-1 px-1 ${isOwn ? 'flex-row-reverse' : ''}`}>
-                            <span className={`text-xs ${isOwn ? 'text-gray-500' : 'text-gray-400'}`}>
-                              {formatTime(message.timestamp || message.createdAt)}
-                            </span>
-                            {isOwn && (
-                              <span className="text-xs text-gray-500">
-                                {message.readBy && message.readBy.length > 0 ? (
-                                  <CheckCheck className="w-3 h-3 text-blue-600" />
-                                ) : (
-                                  <Check className="w-3 h-3" />
-                                )}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    )
-                  })
+                        message={message}
+                        isOwn={message.senderId === user?.id}
+                        isPlaying={playingAudio === message.id}
+                        onPlay={playAudio}
+                      />
+                    ))}
+                  </ol>
                 ) : (
-                  <div className="flex items-center justify-center h-full">
-                    <div className="text-center">
-                      <MessageCircle className="w-16 h-16 text-gray-300 mx-auto mb-3" />
-                      <p className="text-sm text-gray-600">Henüz mesaj yok</p>
-                    </div>
-                  </div>
+                  <EmptyLine>Henüz mesaj yok. İlk mesajı aşağıdan yazın.</EmptyLine>
                 )}
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Input Area */}
-              <div className="bg-white border-t border-gray-200 p-4">
+              {/* Composer */}
+              <div className="border-t border-navy-900 bg-coupon p-3 sm:p-4">
+                {isRecording && (
+                  <p className="mb-2.5 flex items-center gap-2 text-sm text-stock-700" role="status">
+                    <Stamp tone="red">Kayıt</Stamp>
+                    Ses kaydediliyor. Bitirmek için durdurun.
+                  </p>
+                )}
                 {audioRecording && (
-                  <div className="mb-3 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <Volume2 className="w-5 h-5 text-blue-600" />
-                        <div>
-                          <p className="text-sm font-medium text-blue-900">Ses kaydı</p>
-                          <p className="text-xs text-blue-600">{formatDuration(audioRecording.duration)}</p>
-                        </div>
-                      </div>
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() => playAudio(audioRecording.url, 'preview')}
-                          className="p-2 text-blue-600 hover:bg-blue-100 rounded-lg"
-                        >
-                          {playingAudio === 'preview' ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                        </button>
-                        <button
-                          onClick={() => {
-                            URL.revokeObjectURL(audioRecording.url)
-                            setAudioRecording(null)
-                          }}
-                          className="p-2 text-red-600 hover:bg-red-50 rounded-lg"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
+                  <div className="mb-3 flex items-center gap-3 border border-dashed border-navy-900 px-3 py-2">
+                    <button
+                      type="button"
+                      onClick={() => playAudio(audioRecording.url, 'preview')}
+                      className="btn-secondary h-11 w-11 shrink-0 px-0"
+                      aria-label={playingAudio === 'preview' ? 'Kaydı duraklat' : 'Kaydı dinle'}
+                    >
+                      {playingAudio === 'preview' ? <Pause className="h-5 w-5" aria-hidden="true" /> : <Play className="h-5 w-5" aria-hidden="true" />}
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <p className="label-caps text-2xs text-stock-600">Gönderilecek ses kaydı</p>
+                      <p className="figure text-xl leading-tight">{formatDuration(audioRecording.duration)}</p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        URL.revokeObjectURL(audioRecording.url)
+                        setAudioRecording(null)
+                      }}
+                      className="btn-ghost h-11 w-11 shrink-0 px-0 hover:text-stamp-600"
+                      aria-label="Ses kaydını sil"
+                    >
+                      <X className="h-5 w-5" aria-hidden="true" />
+                    </button>
                   </div>
                 )}
-                
+
                 <div className="flex items-end gap-2">
-                  <div className="flex-1">
-                    <textarea
-                      value={newMessage}
-                      onChange={(e) => setNewMessage(e.target.value)}
-                      placeholder="Mesaj yazın..."
-                      disabled={!!audioRecording || !isOnline}
-                      className="w-full px-4 py-2 border border-gray-300 rounded-lg resize-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-50 min-h-[44px] max-h-32"
-                      rows={1}
-                      onKeyPress={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault()
-                          sendMessage()
-                        }
-                      }}
-                    />
-                  </div>
+                  <label htmlFor="message-input" className="sr-only">
+                    Mesaj
+                  </label>
+                  <textarea
+                    id="message-input"
+                    value={newMessage}
+                    onChange={(e) => setNewMessage(e.target.value)}
+                    placeholder="Mesaj yazın..."
+                    disabled={!!audioRecording || !isOnline}
+                    className="input h-auto max-h-32 min-h-[44px] flex-1 resize-none py-2.5"
+                    rows={1}
+                    onKeyPress={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault()
+                        sendMessage()
+                      }
+                    }}
+                  />
                   <button
+                    type="button"
                     onClick={isRecording ? stopRecording : startRecording}
                     disabled={!!audioRecording || !isOnline}
-                    className={`p-3 rounded-lg transition-colors ${
-                      isRecording
-                        ? 'bg-red-600 text-white hover:bg-red-700'
-                        : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-                    } disabled:opacity-50`}
+                    className={clsx('h-11 w-11 shrink-0 px-0', isRecording ? 'btn-danger' : 'btn-secondary')}
+                    aria-label={isRecording ? 'Kaydı durdur' : 'Sesli mesaj kaydet'}
+                    aria-pressed={isRecording}
                   >
-                    {isRecording ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                    {isRecording ? <Square className="h-4 w-4" aria-hidden="true" /> : <Mic className="h-5 w-5" aria-hidden="true" />}
                   </button>
-                  <LoadingButton
+                  <button
+                    type="button"
                     onClick={sendMessage}
-                    loading={sendMessageMutation.isPending}
-                    disabled={(!newMessage.trim() && !audioRecording) || !isOnline}
-                    variant="primary"
-                    className="p-3 rounded-lg"
+                    disabled={sendMessageMutation.isPending || (!newMessage.trim() && !audioRecording) || !isOnline}
+                    aria-busy={sendMessageMutation.isPending}
+                    className="btn-primary h-11 shrink-0 max-sm:w-11 max-sm:px-0"
+                    aria-label="Gönder"
                   >
-                    <Send className="w-5 h-5" />
-                  </LoadingButton>
+                    {sendMessageMutation.isPending ? (
+                      <LoadingSpinner size="sm" />
+                    ) : (
+                      <Send className="h-5 w-5" aria-hidden="true" />
+                    )}
+                    <span className="max-sm:hidden">Gönder</span>
+                  </button>
                 </div>
               </div>
             </>
           ) : (
-            <div className="flex-1 flex items-center justify-center">
-              <div className="text-center">
-                <MessageCircle className="w-20 h-20 text-gray-300 mx-auto mb-4" />
-                <h3 className="text-lg font-semibold text-gray-900 mb-2">Bir konuşma seçin</h3>
-                <p className="text-sm text-gray-500 mb-6">Mesajlaşmaya başlamak için bir konuşma seçin</p>
-                <button
-                  onClick={() => setShowUserSelector(true)}
-                  className="btn btn-primary"
-                >
-                  <Plus className="w-4 h-4 mr-2" />
-                  Yeni Mesaj
-                </button>
-              </div>
+            <div className="flex flex-1 flex-col items-start justify-center px-8">
+              <h2 className="label-caps text-base">Bir konuşma seçin</h2>
+              <p className="mt-1 text-[15px] text-stock-600">
+                Soldaki listeden bir kişi seçin ya da yeni bir mesaj başlatın.
+              </p>
             </div>
           )}
-        </div>
+        </section>
       </div>
 
-      {/* User Selector Modal */}
-      {showUserSelector && (
-        <div 
-          className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4"
-          onClick={() => {
-            setShowUserSelector(false)
-            setUserSearchTerm('')
-          }}
-        >
-          <div 
-            className="bg-white rounded-lg shadow-xl w-full max-w-md max-h-[80vh] flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="p-4 border-b border-gray-200 flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-gray-900">Yeni Mesaj</h3>
-              <button
-                onClick={() => {
-                  setShowUserSelector(false)
-                  setUserSearchTerm('')
-                }}
-                className="p-1.5 hover:bg-gray-100 rounded-lg"
-              >
-                <X className="w-5 h-5 text-gray-600" />
-              </button>
-            </div>
-            
-            <div className="p-4 border-b border-gray-200">
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400" />
-                <input
-                  type="text"
-                  placeholder="Kullanıcı ara..."
-                  value={userSearchTerm}
-                  onChange={(e) => setUserSearchTerm(e.target.value)}
-                  className="w-full pl-10 pr-4 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  autoFocus
-                />
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-2">
-              {users.length > 0 ? (
-                users
-                  .filter((u: UserType) => 
-                    !userSearchTerm || 
-                    `${u.firstName} ${u.lastName}`.toLowerCase().includes(userSearchTerm.toLowerCase()) ||
-                    u.email?.toLowerCase().includes(userSearchTerm.toLowerCase())
-                  )
-                  .map((u: UserType) => {
-                    const conversationId = [user?.id, u.id].sort().join('-')
-                    const existingConv = conversations?.find((c: any) => c.id === conversationId)
-                    
-                    return (
-                      <button
-                        key={u.id}
-                        onClick={() => {
-                          setSelectedConversation(conversationId)
-                          setShowUserSelector(false)
-                          setUserSearchTerm('')
-                          setShowConversations(false)
-                        }}
-                        className="w-full p-3 text-left hover:bg-gray-50 rounded-lg flex items-center gap-3"
-                      >
-                        <div className="w-12 h-12 rounded-full bg-blue-600 flex items-center justify-center flex-shrink-0">
-                          <span className="text-white font-medium text-sm">
-                            {u.firstName[0]}{u.lastName[0]}
-                          </span>
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-semibold text-gray-900 truncate">
-                            {u.firstName} {u.lastName}
-                          </p>
-                          <p className="text-xs text-gray-500 truncate">{u.email}</p>
-                        </div>
-                        {existingConv && (
-                          <span className="text-xs text-blue-600 font-medium">Devam et</span>
-                        )}
-                      </button>
-                    )
-                  })
-              ) : (
-                <div className="text-center py-12">
-                  <User className="w-16 h-16 text-gray-300 mx-auto mb-3" />
-                  <p className="text-sm text-gray-600">Kullanıcı bulunamadı</p>
-                </div>
-              )}
-            </div>
+      {/* Contact picker */}
+      <CouponDialog open={showUserSelector} onClose={closePicker} title="Yeni mesaj" closeOnBackdrop>
+        <div className="border-b border-navy-900 px-4 py-3">
+          <label htmlFor="contact-search" className="field-label">
+            Kişi ara
+          </label>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-stock-500" aria-hidden="true" />
+            <input
+              id="contact-search"
+              type="search"
+              placeholder="Ad veya soyad"
+              value={userSearchTerm}
+              onChange={(e) => setUserSearchTerm(e.target.value)}
+              className="input h-11 pl-9"
+              autoFocus
+            />
           </div>
         </div>
-      )}
+        {isLoadingContacts ? (
+          <div className="flex justify-center py-12">
+            <LoadingSpinner />
+          </div>
+        ) : visibleContacts.length > 0 ? (
+          <ul>
+            {visibleContacts.map((u) => {
+              const existingConv = conversations?.find((c) => c.conversationId === u.id)
+              return (
+                <li key={u.id} className="book-row">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openConversation(u)
+                      closePicker()
+                    }}
+                    className="flex min-h-[56px] w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-navy-50"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-semibold">
+                        {u.firstName} {u.lastName}
+                      </span>
+                      {u.role && <span className="block truncate text-sm text-stock-600">{roleLabel(u.role)}</span>}
+                    </span>
+                    {existingConv && (
+                      <span className="font-cond text-xs font-bold uppercase tracking-[0.06em] text-navy-700">Devam et</span>
+                    )}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        ) : (
+          <EmptyLine>Kullanıcı bulunamadı</EmptyLine>
+        )}
+      </CouponDialog>
     </div>
   )
 }
@@ -780,7 +746,7 @@ function MessagesPageContent() {
 export default function MessagesPage() {
   return (
     <ErrorBoundary>
-      <RoleGuard requiredRole={UserRole.MESSENGER}>
+      <RoleGuard requiredRole={ROUTE_ROLES.messages}>
         <MessagesPageContent />
       </RoleGuard>
     </ErrorBoundary>

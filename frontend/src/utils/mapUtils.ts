@@ -1,3 +1,4 @@
+import mapboxgl from 'mapbox-gl'
 import type { VehicleDeckPoint } from '@/types/vehicles'
 
 /**

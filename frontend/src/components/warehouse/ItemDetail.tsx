@@ -1,8 +1,9 @@
 import React from 'react'
-import { X } from 'lucide-react'
 import type { WarehouseItem } from '@/types/warehouse'
 import { categoryDisplayNames, conditionDisplayNames } from '@/types/warehouse'
+import { Stamp } from '@/components/ui/Coupon'
 import { TransactionHistory } from './TransactionHistory'
+import { VoucherModal, CONDITION_TONE, stockStamp } from './VoucherModal'
 
 interface ItemDetailProps {
   item: WarehouseItem | null
@@ -12,60 +13,59 @@ interface ItemDetailProps {
 
 export const ItemDetail: React.FC<ItemDetailProps> = ({ item, isOpen, onClose }) => {
   if (!isOpen || !item) return null
+  const stock = stockStamp(item.quantity)
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-lg shadow-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto">
-        <div className="p-6 border-b border-gray-200 flex items-center justify-between">
-          <h2 className="text-2xl font-bold text-gray-900">{item.name}</h2>
-          <button
-            onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 transition-colors"
-          >
-            <X className="w-6 h-6" />
-          </button>
+    <VoucherModal isOpen={isOpen} onClose={onClose} title={item.name} size="xl">
+      <div className="grid grid-cols-[1fr_auto] items-end gap-4 px-4 pb-4 pt-4">
+        <div className="min-w-0">
+          <p className="field-label mb-0.5">SKU</p>
+          <p className="figure text-xl">{item.sku || '—'}</p>
         </div>
-        <div className="p-6 space-y-6">
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-500 mb-1">Kategori</label>
-              <p className="text-sm text-gray-900">{categoryDisplayNames[item.category]}</p>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-500 mb-1">SKU</label>
-              <p className="text-sm text-gray-900">{item.sku || '-'}</p>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-500 mb-1">Miktar</label>
-              <p className="text-sm font-medium text-gray-900">{item.quantity}</p>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-500 mb-1">Konum</label>
-              <p className="text-sm text-gray-900">{item.location}</p>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-500 mb-1">Durum</label>
-              <p className="text-sm text-gray-900">{conditionDisplayNames[item.condition]}</p>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-500 mb-1">Aktif</label>
-              <p className="text-sm text-gray-900">{item.isActive ? 'Evet' : 'Hayır'}</p>
-            </div>
+        <div className="flex items-end gap-3">
+          {stock && (
+            <Stamp tone={stock.tone} tilt size="lg">
+              {stock.label}
+            </Stamp>
+          )}
+          <div className="text-right">
+            <p className="field-label mb-0.5">Miktar</p>
+            <p className="figure text-5xl leading-[0.9]">{item.quantity}</p>
           </div>
-
-          {item.description && (
-            <div>
-              <label className="block text-sm font-medium text-gray-500 mb-1">Açıklama</label>
-              <p className="text-sm text-gray-900">{item.description}</p>
-            </div>
-          )}
-
-          {item.transactions && item.transactions.length > 0 && (
-            <TransactionHistory transactions={item.transactions} />
-          )}
         </div>
       </div>
-    </div>
+
+      <dl className="grid grid-cols-2 border-t border-dashed border-navy-900 sm:grid-cols-4">
+        <div className="px-4 py-3">
+          <dt className="field-label mb-0.5">Konum</dt>
+          <dd>{item.location}</dd>
+        </div>
+        <div className="border-l border-dashed border-navy-900 px-4 py-3">
+          <dt className="field-label mb-0.5">Kategori</dt>
+          <dd>{categoryDisplayNames[item.category]}</dd>
+        </div>
+        <div className="border-t border-dashed border-navy-900 px-4 py-3 sm:border-l sm:border-t-0">
+          <dt className="field-label mb-1">Durum</dt>
+          <dd>
+            <Stamp tone={CONDITION_TONE[item.condition]}>{conditionDisplayNames[item.condition]}</Stamp>
+          </dd>
+        </div>
+        <div className="border-l border-t border-dashed border-navy-900 px-4 py-3 sm:border-t-0">
+          <dt className="field-label mb-1">Kayıt</dt>
+          <dd>
+            <Stamp tone={item.isActive ? 'green' : 'muted'}>{item.isActive ? 'Aktif' : 'Pasif'}</Stamp>
+          </dd>
+        </div>
+      </dl>
+
+      {item.description && (
+        <div className="border-t border-dashed border-navy-900 px-4 py-3">
+          <p className="field-label mb-0.5">Açıklama</p>
+          <p className="text-[15px]">{item.description}</p>
+        </div>
+      )}
+
+      <TransactionHistory transactions={item.transactions ?? []} isLoading={item.transactions === undefined} />
+    </VoucherModal>
   )
 }
-

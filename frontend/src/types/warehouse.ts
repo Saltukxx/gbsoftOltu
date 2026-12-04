@@ -95,6 +95,8 @@ export interface CheckoutInput {
 export interface CheckinInput {
   quantity: number
   notes?: string
+  // User who returns the item (reduces that user's outstanding quantity)
+  assignedUserId?: string
 }
 
 export interface TransferInput {
@@ -175,3 +177,21 @@ export const transactionTypeDisplayNames: Record<WarehouseTransactionType, strin
   [WarehouseTransactionType.ADJUSTMENT]: 'Düzeltme',
 }
 
+
+// User an item can be checked out to (GET /api/warehouse/assignable-users)
+export interface AssignableUser {
+  id: string
+  firstName: string
+  lastName: string
+  role: string
+}
+
+// Outstanding checkout (GET /api/warehouse/assigned-items, /api/warehouse/my-items)
+export interface AssignedItem {
+  itemId: string
+  item: WarehouseItem | null
+  assignedUserId: string
+  assignedUser: AssignableUser | null
+  quantity: number
+  lastCheckedOutAt: string | null
+}

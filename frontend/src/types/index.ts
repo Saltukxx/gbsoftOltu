@@ -22,6 +22,13 @@ export interface Employee {
   maxHoursPerWeek: number
   availability: Record<string, string[]>
   isActive: boolean
+  user?: {
+    id?: string
+    firstName: string
+    lastName: string
+    email?: string
+    role?: string
+  }
 }
 
 // Auth types
@@ -31,6 +38,7 @@ export interface LoginCredentials {
 }
 
 export interface AuthResponse {
+  success?: boolean
   accessToken: string
   refreshToken: string
   user: User
@@ -113,6 +121,7 @@ export interface VehicleLocation {
 
 export interface TelemetryData {
   vehicleId: string
+  timestamp?: string
   gps: {
     lat: number
     lng: number

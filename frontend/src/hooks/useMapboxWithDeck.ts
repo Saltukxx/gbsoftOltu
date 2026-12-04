@@ -154,7 +154,7 @@ export function useMapboxWithDeck({
         }
 
         setMapLoaded(true)
-        onMapLoadRef.current?.(mapRef.current)
+        if (mapRef.current) onMapLoadRef.current?.(mapRef.current)
       })
 
       // Handle map errors

@@ -1,17 +1,18 @@
 import React from 'react'
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
+import { Coupon } from '@/components/ui/Coupon'
 import {
-  BarChart,
-  Bar,
-  PieChart,
-  Pie,
-  Cell,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
-} from 'recharts'
+  INK,
+  axisProps,
+  gridProps,
+  ChartTooltip,
+  tooltipCursor,
+  ChartPanel,
+  FigureRow,
+  NoData,
+  keyLabel,
+  fmt,
+} from './chartTheme'
 
 interface VehicleFleetChartProps {
   distribution: Record<string, number>
@@ -22,104 +23,78 @@ interface VehicleFleetChartProps {
   utilizationRate: number
 }
 
-const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899']
-
 export const VehicleFleetChart: React.FC<VehicleFleetChartProps> = ({
   distribution,
   efficiencyByType,
   utilizationRate,
 }) => {
   const distributionData = Object.entries(distribution).map(([type, count]) => ({
-    name: type,
+    name: keyLabel(type),
     value: count,
   }))
 
   const efficiencyData = efficiencyByType.map((item) => ({
-    name: item.type,
+    name: keyLabel(item.type),
     efficiency: Number(item.averageEfficiency.toFixed(2)),
   }))
 
+  const totalVehicles = distributionData.reduce((s, d) => s + d.value, 0)
+
   return (
-    <div className="space-y-6">
-      {/* Vehicle Distribution */}
-      <div className="card p-6">
-        <h3 className="text-lg font-medium text-gray-900 mb-4">Araç Dağılımı</h3>
-        <ResponsiveContainer width="100%" height={300}>
-          <PieChart>
-            <Pie
-              data={distributionData}
-              cx="50%"
-              cy="50%"
-              labelLine={false}
-              label={({ name, percent }) => `${name}: ${(percent * 100).toFixed(0)}%`}
-              outerRadius={80}
-              fill="#8884d8"
-              dataKey="value"
-            >
-              {distributionData.map((entry, index) => (
-                <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-              ))}
-            </Pie>
-            <Tooltip />
-            <Legend />
-          </PieChart>
-        </ResponsiveContainer>
-      </div>
+    <Coupon title="Araç filosu">
+      <FigureRow
+        items={[
+          { label: 'Araç', value: fmt(totalVehicles, 0), note: `${distributionData.length} tip` },
+          {
+            label: 'Kullanım oranı',
+            value: `%${fmt(utilizationRate, 1)}`,
+            note: 'dönemde kullanılan araçların payı',
+          },
+          {
+            label: 'En verimli tip',
+            value: efficiencyData.length
+              ? [...efficiencyData].sort((a, b) => b.efficiency - a.efficiency)[0].name
+              : '—',
+          },
+        ]}
+      />
 
-      {/* Efficiency by Type */}
-      <div className="card p-6">
-        <h3 className="text-lg font-medium text-gray-900 mb-4">
-          Araç Tipine Göre Ortalama Verimlilik (km/L)
-        </h3>
-        <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={efficiencyData}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="name" />
-            <YAxis />
-            <Tooltip />
-            <Legend />
-            <Bar dataKey="efficiency" fill="#3b82f6" name="Verimlilik (km/L)" />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2">
+        <ChartPanel title="Tipe göre araç sayısı">
+          {distributionData.length === 0 ? (
+            <NoData />
+          ) : (
+            <ResponsiveContainer width="100%" height={Math.max(160, distributionData.length * 44)}>
+              <BarChart data={distributionData} layout="vertical" margin={{ left: 8, right: 16 }}>
+                <CartesianGrid {...gridProps} vertical horizontal={false} />
+                <XAxis type="number" allowDecimals={false} {...axisProps} />
+                <YAxis type="category" dataKey="name" width={96} {...axisProps} />
+                <Tooltip content={<ChartTooltip />} cursor={tooltipCursor} />
+                <Bar dataKey="value" name="Araç" fill={INK.navy} barSize={18} />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </ChartPanel>
 
-      {/* Utilization Rate */}
-      <div className="card p-6">
-        <h3 className="text-lg font-medium text-gray-900 mb-4">Araç Kullanım Oranı</h3>
-        <div className="flex items-center justify-center">
-          <div className="relative w-48 h-48">
-            <svg className="transform -rotate-90 w-48 h-48">
-              <circle
-                cx="96"
-                cy="96"
-                r="80"
-                stroke="#e5e7eb"
-                strokeWidth="16"
-                fill="none"
-              />
-              <circle
-                cx="96"
-                cy="96"
-                r="80"
-                stroke="#3b82f6"
-                strokeWidth="16"
-                fill="none"
-                strokeDasharray={`${(utilizationRate / 100) * 502.4} 502.4`}
-                strokeLinecap="round"
-              />
-            </svg>
-            <div className="absolute inset-0 flex items-center justify-center">
-              <div className="text-center">
-                <div className="text-3xl font-bold text-gray-900">
-                  {utilizationRate.toFixed(1)}%
-                </div>
-                <div className="text-sm text-gray-500">Kullanım Oranı</div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <ChartPanel
+          title="Tipe göre ortalama verim (km/L)"
+          className="border-t border-dashed border-navy-900 lg:border-t-0 lg:border-l"
+        >
+          {efficiencyData.length === 0 ? (
+            <NoData />
+          ) : (
+            <ResponsiveContainer width="100%" height={260}>
+              <BarChart data={efficiencyData} margin={{ left: -8, right: 8 }}>
+                <CartesianGrid {...gridProps} />
+                <XAxis dataKey="name" {...axisProps} interval={0} />
+                <YAxis {...axisProps} />
+                <Tooltip content={<ChartTooltip />} cursor={tooltipCursor} />
+                <Bar dataKey="efficiency" name="Verim (km/L)" fill={INK.carbon} maxBarSize={48} />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </ChartPanel>
       </div>
-    </div>
+    </Coupon>
   )
 }
-

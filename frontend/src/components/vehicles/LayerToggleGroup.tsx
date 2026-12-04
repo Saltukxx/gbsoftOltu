@@ -1,4 +1,4 @@
-import React from 'react'
+import clsx from 'clsx'
 import { Truck, Route, Play, Map } from 'lucide-react'
 
 interface LayerToggleGroupProps {
@@ -13,9 +13,40 @@ interface LayerToggleGroupProps {
   className?: string
 }
 
+function Toggle({
+  pressed,
+  onClick,
+  title,
+  icon: Icon,
+  children
+}: {
+  pressed: boolean
+  onClick: () => void
+  title: string
+  icon: typeof Truck
+  children: string
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={pressed}
+      title={title}
+      className={clsx(
+        'inline-flex h-11 sm:h-9 items-center gap-1.5 px-3 font-cond text-xs font-bold uppercase tracking-[0.06em] transition-colors',
+        'border-l border-navy-900 first:border-l-0',
+        pressed ? 'bg-navy-900 text-white' : 'bg-coupon text-navy-900 hover:bg-navy-50'
+      )}
+    >
+      <Icon className="h-4 w-4" aria-hidden="true" />
+      {children}
+    </button>
+  )
+}
+
 /**
  * Component for toggling Deck.gl layer visibility
- * Provides UI controls for vehicles, routes, and trip animation layers
+ * A segmented row of pressed/unpressed toggles: vehicles, routes, trips, roads
  */
 export function LayerToggleGroup({
   showVehicleLayer,
@@ -29,52 +60,27 @@ export function LayerToggleGroup({
   className = ''
 }: LayerToggleGroupProps) {
   return (
-    <div className={`flex items-center space-x-2 ${className}`}>
-      <button
-        onClick={onToggleVehicleLayer}
-        className={`btn btn-secondary text-xs ${
-          showVehicleLayer ? 'border-blue-300 bg-blue-50 text-blue-700' : ''
-        }`}
-        title="Araçları göster/gizle"
-      >
-        <Truck className="w-3.5 h-3.5 mr-1" />
+    <div
+      role="group"
+      aria-label="Harita katmanları"
+      className={clsx('inline-flex flex-wrap border border-navy-900', className)}
+    >
+      <Toggle pressed={showVehicleLayer} onClick={onToggleVehicleLayer} title="Araçları göster/gizle" icon={Truck}>
         Araçlar
-      </button>
-      <button
-        onClick={onToggleRouteLayer}
-        className={`btn btn-secondary text-xs ${
-          showRouteLayer ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : ''
-        }`}
-        title="Rotaları göster/gizle"
-      >
-        <Route className="w-3.5 h-3.5 mr-1" />
+      </Toggle>
+      <Toggle pressed={showRouteLayer} onClick={onToggleRouteLayer} title="Rotaları göster/gizle" icon={Route}>
         Rotalar
-      </button>
+      </Toggle>
       {onToggleTripsLayer && (
-        <button
-          onClick={onToggleTripsLayer}
-          className={`btn btn-secondary text-xs ${
-            showTripsLayer ? 'border-purple-300 bg-purple-50 text-purple-700' : ''
-          }`}
-          title="Animasyonlu rotaları göster/gizle"
-        >
-          <Play className="w-3.5 h-3.5 mr-1" />
+        <Toggle pressed={showTripsLayer} onClick={onToggleTripsLayer} title="Animasyonlu rotaları göster/gizle" icon={Play}>
           Animasyon
-        </button>
+        </Toggle>
       )}
       {onToggleRoadNetwork && (
-        <button
-          onClick={onToggleRoadNetwork}
-          className={`btn btn-secondary text-xs ${
-            showRoadNetwork ? 'border-gray-400 bg-gray-50 text-gray-700' : ''
-          }`}
-          title="Yol ağını göster/gizle"
-        >
-          <Map className="w-3.5 h-3.5 mr-1" />
+        <Toggle pressed={showRoadNetwork} onClick={onToggleRoadNetwork} title="Yol ağını göster/gizle" icon={Map}>
           Yollar
-        </button>
+        </Toggle>
       )}
     </div>
   )
 }
-

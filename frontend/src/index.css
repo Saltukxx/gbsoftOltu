@@ -1,106 +1,340 @@
+@import '@fontsource-variable/sofia-sans';
+@import '@fontsource-variable/sofia-sans-condensed';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Kupon ve Mühür
+ * - navy rules and shell, coupon white on stock ground
+ * - stamp red only for critical / void / the single primary action
+ * - carbon purple for filled figures (counts, IDs, times)
+ */
+
 @layer base {
+  :root {
+    --navy: theme('colors.navy.900');
+    --stamp: theme('colors.stamp.500');
+    --carbon: theme('colors.carbon.700');
+    --stock: theme('colors.stock.100');
+    --rule: theme('colors.navy.900');
+    --rule-soft: theme('colors.stock.300');
+    color-scheme: light;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* No 300ms double-tap delay on controls; pinch zoom stays available */
+  a, button, input, select, textarea, label, summary, [role='button'], [role='tab'] {
+    touch-action: manipulation;
+  }
+
+
   body {
-    font-family: 'Inter', system-ui, sans-serif;
+    @apply bg-stock-100 text-navy-900 font-sans antialiased;
+    font-size: 15px;
+    line-height: 1.5;
+    font-feature-settings: 'kern', 'liga';
+  }
+
+  h1, h2, h3, h4 {
+    @apply text-navy-900;
+    text-wrap: balance;
+  }
+
+  ::selection {
+    background: theme('colors.carbon.100');
+    color: theme('colors.carbon.900');
+  }
+
+  :focus-visible {
+    outline: 2px solid theme('colors.stamp.500');
+    outline-offset: 2px;
+  }
+
+  input, textarea, select {
+    caret-color: theme('colors.stamp.500');
+  }
+
+  a {
+    text-underline-offset: 3px;
+  }
+
+  table {
+    font-variant-numeric: tabular-nums;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: theme('colors.navy.300') transparent;
+  }
+  *::-webkit-scrollbar { width: 8px; height: 8px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb { background: theme('colors.navy.300'); border: 2px solid theme('colors.stock.100'); }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 1ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 1ms !important;
+    }
   }
 }
 
 @layer components {
+  /* ---------- Type roles ---------- */
+
+  /* Tabbed-coupon caps: labels, column heads, small headings */
+  .label-caps {
+    @apply font-cond font-bold uppercase text-navy-900;
+    font-size: 0.8125rem;
+    letter-spacing: 0.08em;
+  }
+
+  /* Carbon figures: counts, IDs, times */
+  .figure {
+    @apply font-cond font-bold text-carbon-700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em;
+  }
+
+  .page-title {
+    @apply font-cond font-extrabold uppercase text-navy-900;
+    font-size: 1.875rem;
+    line-height: 1.05;
+    letter-spacing: 0.01em;
+  }
+
+  /* ---------- Buttons ---------- */
   .btn {
-    @apply inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none;
+    @apply inline-flex items-center justify-center gap-2 h-10 px-4 font-cond font-bold uppercase text-sm border transition-colors select-none disabled:opacity-50 disabled:pointer-events-none;
+    letter-spacing: 0.06em;
+    border-radius: 2px;
   }
-  
+
+  /* The one primary action of a screen */
   .btn-primary {
-    @apply btn bg-primary-600 text-white hover:bg-primary-700;
+    @apply btn bg-stamp-500 border-stamp-500 text-white hover:bg-stamp-600 hover:border-stamp-600 active:bg-stamp-700;
   }
-  
+
+  /* Navy outline, fills on hover (the "view itinerary" control) */
   .btn-secondary {
-    @apply btn border border-gray-300 text-gray-700 hover:bg-gray-100 hover:text-gray-900;
+    @apply btn bg-coupon border-navy-900 text-navy-900 hover:bg-navy-900 hover:text-white;
   }
-  
+
   .btn-ghost {
-    @apply btn text-gray-700 hover:bg-gray-100 hover:text-gray-900;
+    @apply btn border-transparent text-navy-700 hover:bg-navy-50 hover:text-navy-900;
   }
-  
+
+  .btn-danger {
+    @apply btn bg-coupon border-stamp-500 text-stamp-600 hover:bg-stamp-500 hover:text-white;
+  }
+
   .btn-sm {
-    @apply h-9 px-3 rounded-md;
+    @apply h-8 px-3 text-xs;
   }
-  
+
   .btn-lg {
-    @apply h-11 px-8 rounded-md;
+    @apply h-12 px-6 text-base;
   }
 
+  /* ---------- Inputs ---------- */
   .input {
-    @apply flex h-10 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-gray-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply flex h-10 w-full border border-navy-900/70 bg-coupon px-3 py-2 text-[15px] text-navy-900 placeholder:text-stock-500 focus-visible:outline-none focus-visible:border-carbon-700 focus-visible:ring-1 focus-visible:ring-carbon-700 disabled:cursor-not-allowed disabled:bg-stock-100 disabled:text-stock-500;
+    border-radius: 2px;
   }
 
-  .card {
-    @apply rounded-lg border border-gray-100 bg-white text-gray-900 shadow-sm;
+  /* Room for the native arrow so long options never run under it */
+  select.input {
+    padding-right: 2.25rem;
+    text-overflow: ellipsis;
   }
-}
 
-/* Custom scrollbar */
-.scrollbar-thin {
-  scrollbar-width: thin;
-  scrollbar-color: #cbd5e1 #f1f5f9;
-}
+  .field-label {
+    @apply label-caps block mb-1.5 text-navy-700;
+    font-size: 0.75rem;
+  }
 
-.scrollbar-thin::-webkit-scrollbar {
-  width: 6px;
-}
+  /* ---------- Coupons ---------- */
 
-.scrollbar-thin::-webkit-scrollbar-track {
-  background: #f1f5f9;
-}
+  /* A coupon: white stock, navy hairline, square corners */
+  .card,
+  .coupon {
+    @apply bg-coupon text-navy-900 border border-navy-900;
+    border-radius: 2px;
+  }
 
-.scrollbar-thin::-webkit-scrollbar-thumb {
-  background-color: #cbd5e1;
-  border-radius: 3px;
-}
+  /* Tabbed coupon head: caps label on a hairline */
+  .coupon-head {
+    @apply flex items-center justify-between gap-3 px-4 py-2.5 border-b border-navy-900;
+  }
 
-/* Loading spinner */
-.spinner {
-  border: 2px solid #f3f3f3;
-  border-top: 2px solid #3b82f6;
-  border-radius: 50%;
-  animation: spin 1s linear infinite;
+  .coupon-head h2,
+  .coupon-head h3 {
+    @apply label-caps;
+    font-size: 0.875rem;
+  }
+
+  /* Perforation between coupons */
+  .perf-x {
+    background-image: linear-gradient(to right, theme('colors.navy.900') 50%, transparent 0);
+    background-size: 8px 1px;
+    background-repeat: repeat-x;
+  }
+  .perf-y {
+    background-image: linear-gradient(to bottom, theme('colors.navy.900') 50%, transparent 0);
+    background-size: 1px 8px;
+    background-repeat: repeat-y;
+  }
+
+  /* Ticket notches where a vertical perforation meets the coupon edge */
+  .notched::before,
+  .notched::after {
+    content: '';
+    position: absolute;
+    left: -7px;
+    width: 13px;
+    height: 13px;
+    border-radius: 9999px;
+    background: theme('colors.stock.100');
+    border: 1px solid theme('colors.navy.900');
+    z-index: 1;
+  }
+  .notched::before { top: -7px; clip-path: inset(50% 0 0 0); }
+  .notched::after { bottom: -7px; clip-path: inset(0 0 50% 0); }
+
+  /* Ruled list rows inside a coupon book */
+  .book-row {
+    @apply border-b border-dashed border-stock-300 last:border-b-0;
+  }
+
+  /* ---------- Tables ---------- */
+  .table-ruled {
+    @apply w-full border-collapse text-[15px];
+  }
+  /* :where() keeps these at zero specificity so utilities (text-right…) win */
+  :where(.table-ruled thead th) {
+    @apply label-caps text-left text-navy-700 px-4 py-2.5 border-b border-navy-900 bg-coupon;
+    font-size: 0.75rem;
+  }
+  :where(.table-ruled tbody td) {
+    @apply px-4 py-2.5 border-b border-dashed border-stock-300 align-middle;
+  }
+  :where(.table-ruled tbody tr:last-child td) {
+    @apply border-b-0;
+  }
+  :where(.table-ruled tbody tr:hover td) {
+    @apply bg-navy-50/60;
+  }
+
+  /* ---------- Stamps (state) ---------- */
+  .stamp {
+    @apply inline-flex items-center gap-1 font-cond font-extrabold uppercase whitespace-nowrap border-2 border-current px-1.5 leading-[1.35];
+    font-size: 0.75rem;
+    letter-spacing: 0.06em;
+    border-radius: 2px;
+  }
+  .stamp-tilt {
+    transform: rotate(var(--stamp-rot, -6deg));
+  }
+  .stamp-lg {
+    @apply border-[3px] px-2.5 py-0.5;
+    font-size: 1.125rem;
+  }
+  .stamp-red { @apply text-stamp-500; }
+  .stamp-navy { @apply text-navy-900; }
+  .stamp-carbon { @apply text-carbon-700; }
+  .stamp-green { @apply text-field-600; }
+  .stamp-ochre { @apply text-ochre-600; }
+  .stamp-muted { @apply text-stock-500; }
+
+  /* Legacy helpers still referenced by pages */
+  .spinner {
+    border: 2px solid theme('colors.stock.300');
+    border-top-color: theme('colors.stamp.500');
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+  }
+
+  .scrollbar-thin {
+    scrollbar-width: thin;
+  }
 }
 
 @keyframes spin {
-  0% { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
+  to { transform: rotate(360deg); }
 }
 
-/* Map styles */
+/* Map chrome */
 .mapboxgl-popup-content {
-  padding: 10px !important;
-  border-radius: 8px !important;
+  padding: 10px 12px !important;
+  border-radius: 2px !important;
+  border: 1px solid theme('colors.navy.900');
+  box-shadow: 0 8px 20px -6px rgba(14, 28, 64, 0.25) !important;
+  font-family: theme('fontFamily.sans');
+  color: theme('colors.navy.900');
 }
 
 .mapboxgl-popup-close-button {
   font-size: 16px !important;
-  color: #64748b !important;
+  color: theme('colors.navy.700') !important;
 }
 
-/* Drag and drop styles */
+/* Drag and drop */
 .dragging {
-  opacity: 0.6;
-  transform: rotate(5deg);
+  opacity: 0.7;
 }
 
 .drop-zone {
-  background-color: #dbeafe;
-  border: 2px dashed #3b82f6;
+  background-color: theme('colors.carbon.50');
+  outline: 2px dashed theme('colors.carbon.700');
+  outline-offset: -2px;
 }
 
-/* Voice message styles */
+/* Voice messages */
 .voice-message {
-  @apply flex items-center space-x-2 p-3 bg-blue-50 rounded-lg border border-blue-200;
+  @apply flex items-center gap-2 p-3 bg-carbon-50 border border-carbon-200;
 }
 
 .voice-message.playing {
-  @apply bg-blue-100 border-blue-300;
+  @apply bg-carbon-100 border-carbon-300;
+}
+
+/* Phones: text fields at 16px so iOS Safari never zooms the page on focus.
+   Sits after the utilities on purpose: it must beat text-sm & co. on fields. */
+@media (max-width: 1023.98px) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='button']):not([type='submit']),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* Touch screens (phones, tablets): every control is at least 44px to the finger.
+   `.tap` widens the hit area of small inline links without moving the layout. */
+.tap {
+  position: relative;
+}
+@media (pointer: coarse) {
+  .tap::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+  .btn,
+  .input,
+  select,
+  summary,
+  [role='tab'],
+  button[aria-pressed] {
+    min-height: 2.75rem;
+  }
 }

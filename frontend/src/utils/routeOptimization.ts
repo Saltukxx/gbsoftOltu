@@ -22,87 +22,100 @@ interface RouteCacheEntry {
 const routeCache = new Map<string, RouteCacheEntry>()
 const CACHE_TTL = 1000 * 60 * 60 // 1 hour cache
 
-/**
- * Generate cache key from start and end coordinates
- */
-function getCacheKey(start: [number, number], end: [number, number]): string {
-  return `${start[0].toFixed(4)},${start[1].toFixed(4)}-${end[0].toFixed(4)},${end[1].toFixed(4)}`
+// Hard cap on Mapbox Directions requests (per browser tab) to protect quota
+const MAX_REQUESTS_PER_MINUTE = 20
+// Mapbox Directions accepts at most 25 coordinates per request
+const MAX_DIRECTIONS_COORDINATES = 25
+const requestTimestamps: number[] = []
+
+function acquireRequestSlot(): boolean {
+  const now = Date.now()
+  while (requestTimestamps.length > 0 && now - requestTimestamps[0] > 60_000) {
+    requestTimestamps.shift()
+  }
+  if (requestTimestamps.length >= MAX_REQUESTS_PER_MINUTE) return false
+  requestTimestamps.push(now)
+  return true
 }
 
 /**
- * Get optimized route between two points using Mapbox Directions API
+ * Generate cache key from waypoint coordinates
  */
-async function getOptimizedRouteSegment(
-  start: [number, number],
-  end: [number, number]
+function getCacheKey(waypoints: [number, number][]): string {
+  return waypoints.map(([lng, lat]) => `${lng.toFixed(4)},${lat.toFixed(4)}`).join(';')
+}
+
+const isAbortError = (error: unknown) => (error as any)?.name === 'AbortError'
+
+/**
+ * Get a road-following route through all waypoints with a single Mapbox Directions request.
+ * Falls back to the straight waypoint path when no token is set, the request cap is reached
+ * or the request fails. Throws an AbortError when `signal` is aborted.
+ */
+async function getRouteThroughWaypoints(
+  waypoints: [number, number][],
+  signal?: AbortSignal
 ): Promise<[number, number][]> {
-  const cacheKey = getCacheKey(start, end)
+  if (waypoints.length < 2) return waypoints
+
+  const cacheKey = getCacheKey(waypoints)
   const cached = routeCache.get(cacheKey)
-  
-  // Check cache
   if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
     return cached.path
   }
 
   const mapboxToken = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN
-  if (!mapboxToken) {
-    // Fallback to straight line if no token
-    return [start, end]
+  if (!mapboxToken || !acquireRequestSlot()) {
+    return waypoints
   }
 
   try {
-    const url = `https://api.mapbox.com/directions/v5/mapbox/driving/${start[0]},${start[1]};${end[0]},${end[1]}?geometries=geojson&access_token=${mapboxToken}`
-    
-    const response = await fetch(url)
+    const coordinates = waypoints.map(([lng, lat]) => `${lng},${lat}`).join(';')
+    const url = `https://api.mapbox.com/directions/v5/mapbox/driving/${coordinates}?geometries=geojson&overview=full&access_token=${mapboxToken}`
+
+    const response = await fetch(url, { signal })
     if (!response.ok) {
       throw new Error(`Mapbox API error: ${response.status}`)
     }
 
     const data: MapboxDirectionsResponse = await response.json()
-    
+
     if (data.routes && data.routes.length > 0) {
       const route = data.routes[0].geometry.coordinates
-      // Cache the result
-      routeCache.set(cacheKey, {
-        path: route,
-        timestamp: Date.now()
-      })
+      routeCache.set(cacheKey, { path: route, timestamp: Date.now() })
       return route
     }
-    
-    // Fallback to straight line
-    return [start, end]
+
+    return waypoints
   } catch (error) {
+    if (isAbortError(error)) throw error
     console.warn('Failed to get optimized route, using straight line:', error)
-    return [start, end]
+    return waypoints
   }
 }
 
 /**
- * Optimize a path by getting road-following routes between waypoints
- * Uses intelligent waypoint selection to balance accuracy and API calls
+ * Optimize a path by getting a road-following route through selected waypoints.
+ * Uses one Directions request per path (max 25 waypoints).
  */
 export async function optimizeRoutePath(
   path: [number, number][],
   options: {
-    maxWaypoints?: number // Maximum waypoints to use for routing (default: 25)
+    maxWaypoints?: number // Maximum waypoints to use for routing (default/max: 25)
     minDistance?: number // Minimum distance (meters) between waypoints (default: 100)
+    signal?: AbortSignal
   } = {}
 ): Promise<[number, number][]> {
   if (path.length < 2) return path
 
-  const { maxWaypoints = 25, minDistance = 100 } = options
+  const { minDistance = 100, signal } = options
+  const maxWaypoints = Math.min(options.maxWaypoints ?? MAX_DIRECTIONS_COORDINATES, MAX_DIRECTIONS_COORDINATES)
 
-  // If path is short, optimize all segments
-  if (path.length <= maxWaypoints) {
-    return await optimizePathSegments(path)
-  }
+  const waypoints = path.length <= maxWaypoints
+    ? path
+    : selectKeyWaypoints(path, maxWaypoints, minDistance)
 
-  // For long paths, select key waypoints
-  const waypoints = selectKeyWaypoints(path, maxWaypoints, minDistance)
-  
-  // Optimize route between waypoints
-  return await optimizePathSegments(waypoints)
+  return getRouteThroughWaypoints(waypoints, signal)
 }
 
 /**
@@ -116,7 +129,6 @@ function selectKeyWaypoints(
 ): [number, number][] {
   if (path.length <= maxPoints) return path
 
-  const selected: [number, number][] = [path[0]] // Always include start
   
   // Calculate distances and angles between consecutive points
   const segments: Array<{
@@ -172,31 +184,6 @@ function selectKeyWaypoints(
   // Sort selected indices and build waypoint array
   const sortedIndices = Array.from(selectedIndices).sort((a, b) => a - b)
   return sortedIndices.map(idx => path[idx])
-}
-
-/**
- * Optimize path by getting routes between consecutive waypoints
- */
-async function optimizePathSegments(
-  waypoints: [number, number][]
-): Promise<[number, number][]> {
-  if (waypoints.length < 2) return waypoints
-
-  const optimizedPath: [number, number][] = [waypoints[0]]
-
-  // Process segments sequentially to maintain order
-  for (let i = 0; i < waypoints.length - 1; i++) {
-    const segment = await getOptimizedRouteSegment(waypoints[i], waypoints[i + 1])
-    // Skip first point to avoid duplicates (it's already in optimizedPath)
-    optimizedPath.push(...segment.slice(1))
-    
-    // Add small delay to avoid rate limiting (50ms between requests)
-    if (i < waypoints.length - 2) {
-      await new Promise(resolve => setTimeout(resolve, 50))
-    }
-  }
-
-  return optimizedPath
 }
 
 /**

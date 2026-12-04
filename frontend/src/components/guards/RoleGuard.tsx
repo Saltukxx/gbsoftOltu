@@ -1,6 +1,6 @@
 import React from 'react';
 import { useAuthStore } from '@/stores/authStore';
-import { Shield, AlertTriangle, Lock, User } from 'lucide-react';
+import { Stamp } from '@/components/ui/Coupon';
 
 // User roles enum matching backend
 export enum UserRole {
@@ -26,9 +26,9 @@ const roleHierarchy: Record<UserRole, number> = {
 const roleDisplayNames: Record<UserRole, string> = {
   [UserRole.PRESIDENT]: 'Başkan',
   [UserRole.ADMIN]: 'Yönetici',
-  [UserRole.SUPERVISOR]: 'Supervisor',
+  [UserRole.SUPERVISOR]: 'Amir',
   [UserRole.OPERATOR]: 'Operatör',
-  [UserRole.MESSENGER]: 'Mesajcı',
+  [UserRole.MESSENGER]: 'Kurye',
   [UserRole.DEPO_KULLANICISI]: 'Depo Kullanıcısı',
 };
 
@@ -38,7 +38,7 @@ interface RoleGuardProps {
   fallback?: React.ReactNode;
   showFallback?: boolean;
   redirectTo?: string;
-  strict?: boolean; // If true, requires exact role match
+  strict?: boolean; // Single role only: if true, requires exact role match (arrays always mean exact membership)
 }
 
 interface PermissionDeniedProps {
@@ -48,7 +48,14 @@ interface PermissionDeniedProps {
   redirectTo?: string;
 }
 
-// Permission denied component
+// Landing page per role (kept here to avoid a circular import with utils/roleAccess)
+const landingPathForRole = (role: UserRole): string => {
+  if (role === UserRole.MESSENGER) return '/messages';
+  if (role === UserRole.DEPO_KULLANICISI) return '/warehouse';
+  return '/dashboard';
+};
+
+// Permission denied component: a void coupon with a clear next step
 const PermissionDenied: React.FC<PermissionDeniedProps> = ({
   requiredRole,
   currentRole,
@@ -65,65 +72,56 @@ const PermissionDenied: React.FC<PermissionDeniedProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-      <div className="max-w-md w-full">
-        <div className="bg-white rounded-lg shadow-lg p-8 text-center">
-          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-6">
-            <Shield className="w-8 h-8 text-red-600" />
-          </div>
-          
-          <h1 className="text-2xl font-bold text-gray-900 mb-2">
-            Erişim Reddedildi
-          </h1>
-          
-          <p className="text-gray-600 mb-4">
-            {reason || 'Bu sayfayı görüntülemek için yetkiniz bulunmuyor.'}
-          </p>
-          
-          <div className="bg-gray-50 rounded-lg p-4 mb-6">
-            <div className="flex items-center justify-between text-sm">
-              <div>
-                <span className="text-gray-500">Mevcut Rol:</span>
-                <div className="font-medium text-gray-900">
-                  {roleDisplayNames[currentRole]}
-                </div>
-              </div>
-              <div>
-                <span className="text-gray-500">Gerekli Rol:</span>
-                <div className="font-medium text-gray-900">
-                  {requiredRoleNames}
-                </div>
-              </div>
-            </div>
-          </div>
-          
-          <div className="space-y-3">
-            {redirectTo && (
-              <button
-                onClick={handleRedirect}
-                className="btn btn-primary w-full"
-              >
-                <User className="w-4 h-4 mr-2" />
-                Ana Sayfaya Dön
-              </button>
-            )}
-            
-            <button
-              onClick={() => window.history.back()}
-              className="btn btn-secondary w-full"
-            >
-              Geri Dön
-            </button>
-          </div>
-          
-          <div className="mt-6 text-xs text-gray-500">
-            Yetki problemi yaşıyorsanız lütfen yöneticinizle iletişime geçin.
-          </div>
+    <GuardCoupon stamp="Yetki yok">
+      <h1 className="font-cond font-extrabold uppercase text-2xl leading-tight">Erişim Reddedildi</h1>
+      <p className="mt-1.5 text-stock-700">
+        {reason || 'Bu sayfayı görüntülemek için yetkiniz bulunmuyor.'}
+      </p>
+
+      <dl className="mt-5 grid grid-cols-2 border-y border-dashed border-navy-900">
+        <div className="py-3 pr-3">
+          <dt className="field-label mb-0.5">Rolünüz</dt>
+          <dd className="font-semibold">{roleDisplayNames[currentRole] ?? currentRole}</dd>
         </div>
+        <div className="py-3 pl-3 border-l border-dashed border-navy-900">
+          <dt className="field-label mb-0.5">Gereken rol</dt>
+          <dd className="font-semibold">{requiredRoleNames}</dd>
+        </div>
+      </dl>
+
+      <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+        {redirectTo && (
+          <button type="button" onClick={handleRedirect} className="btn-primary h-11 sm:flex-1">
+            Ana sayfaya dön
+          </button>
+        )}
+        <button type="button" onClick={() => window.history.back()} className="btn-secondary h-11 sm:flex-1">
+          Geri dön
+        </button>
       </div>
-    </div>
+
+      <p className="mt-4 text-sm text-stock-600">
+        Bu sayfaya erişmeniz gerekiyorsa yöneticinizden rolünüzü güncellemesini isteyin.
+      </p>
+    </GuardCoupon>
   );
 };
+
+// Shared frame for guard screens: one coupon, a tilted stamp in the corner
+const GuardCoupon: React.FC<{ stamp: string; tone?: 'red' | 'ochre'; children: React.ReactNode }> = ({
+  stamp,
+  tone = 'red',
+  children
+}) => (
+  <div className="flex min-h-[60vh] items-center justify-center py-6">
+    <section className="coupon relative w-full max-w-md p-5 sm:p-7">
+      <Stamp tone={tone} tilt size="lg" className="mb-4">
+        {stamp}
+      </Stamp>
+      {children}
+    </section>
+  </div>
+);
 
 // Role guard component
 export const RoleGuard: React.FC<RoleGuardProps> = ({
@@ -131,7 +129,7 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({
   requiredRole,
   fallback,
   showFallback = true,
-  redirectTo = '/dashboard',
+  redirectTo,
   strict = false
 }) => {
   const { user, isAuthenticated } = useAuthStore();
@@ -139,27 +137,17 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({
   // Check if user is authenticated
   if (!isAuthenticated || !user) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
-        <div className="max-w-md w-full">
-          <div className="bg-white rounded-lg shadow-lg p-8 text-center">
-            <div className="w-16 h-16 bg-yellow-100 rounded-full flex items-center justify-center mx-auto mb-6">
-              <Lock className="w-8 h-8 text-yellow-600" />
-            </div>
-            <h1 className="text-2xl font-bold text-gray-900 mb-2">
-              Oturum Açmanız Gerekiyor
-            </h1>
-            <p className="text-gray-600 mb-6">
-              Bu sayfayı görüntülemek için önce oturum açmalısınız.
-            </p>
-            <button
-              onClick={() => window.location.href = '/login'}
-              className="btn btn-primary w-full"
-            >
-              Oturum Aç
-            </button>
-          </div>
-        </div>
-      </div>
+      <GuardCoupon stamp="Oturum yok" tone="ochre">
+        <h1 className="font-cond font-extrabold uppercase text-2xl leading-tight">Oturum Açmanız Gerekiyor</h1>
+        <p className="mt-1.5 text-stock-700">Bu sayfayı görüntülemek için önce oturum açmalısınız.</p>
+        <button
+          type="button"
+          onClick={() => window.location.href = '/login'}
+          className="btn-primary h-11 w-full mt-5"
+        >
+          Oturum aç
+        </button>
+      </GuardCoupon>
     );
   }
 
@@ -176,7 +164,7 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({
         <PermissionDenied
           requiredRole={requiredRole}
           currentRole={currentRole}
-          redirectTo={redirectTo}
+          redirectTo={redirectTo ?? landingPathForRole(currentRole)}
         />
       );
     }
@@ -242,24 +230,24 @@ export const usePermission = () => {
 };
 
 // Helper function to check role permissions
+// - single role: hierarchy mode (user level >= required level), or exact match when strict
+// - array of roles: exact membership (the user's role must be in the list)
 export const checkRolePermission = (
   currentRole: UserRole,
   requiredRole: UserRole | UserRole[],
   strict = false
 ): boolean => {
-  const requiredRoles = Array.isArray(requiredRole) ? requiredRole : [requiredRole];
-  const currentLevel = roleHierarchy[currentRole] || 0;
+  if (Array.isArray(requiredRole)) {
+    return requiredRole.includes(currentRole);
+  }
 
   if (strict) {
-    // Strict mode: user must have exact role match
-    return requiredRoles.includes(currentRole);
-  } else {
-    // Hierarchy mode: user must have required level or higher
-    return requiredRoles.some(role => {
-      const requiredLevel = roleHierarchy[role] || 0;
-      return currentLevel >= requiredLevel;
-    });
+    return currentRole === requiredRole;
   }
+
+  const currentLevel = roleHierarchy[currentRole] || 0;
+  const requiredLevel = roleHierarchy[requiredRole] || 0;
+  return currentLevel >= requiredLevel;
 };
 
 // Higher-order component for role-based protection

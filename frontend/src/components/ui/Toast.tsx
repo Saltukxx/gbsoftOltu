@@ -1,17 +1,8 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { 
-  CheckCircle2, 
-  AlertCircle, 
-  Info, 
-  XCircle, 
-  X, 
-  AlertTriangle,
-  Clock,
-  Wifi,
-  WifiOff
-} from 'lucide-react';
+import { X, Loader2 } from 'lucide-react';
 import { clsx } from 'clsx';
+import { Stamp, type StampTone } from '@/components/ui/Coupon';
 
 // Toast types
 export type ToastType = 'success' | 'error' | 'warning' | 'info' | 'loading' | 'offline';
@@ -30,57 +21,15 @@ export interface Toast {
   metadata?: Record<string, any>;
 }
 
-// Toast configuration
-const TOAST_CONFIG = {
-  success: {
-    icon: CheckCircle2,
-    bgColor: 'bg-green-50 border-green-200',
-    iconColor: 'text-green-600',
-    titleColor: 'text-green-800',
-    messageColor: 'text-green-700',
-    defaultDuration: 4000,
-  },
-  error: {
-    icon: XCircle,
-    bgColor: 'bg-red-50 border-red-200',
-    iconColor: 'text-red-600',
-    titleColor: 'text-red-800',
-    messageColor: 'text-red-700',
-    defaultDuration: 6000,
-  },
-  warning: {
-    icon: AlertTriangle,
-    bgColor: 'bg-yellow-50 border-yellow-200',
-    iconColor: 'text-yellow-600',
-    titleColor: 'text-yellow-800',
-    messageColor: 'text-yellow-700',
-    defaultDuration: 5000,
-  },
-  info: {
-    icon: Info,
-    bgColor: 'bg-blue-50 border-blue-200',
-    iconColor: 'text-blue-600',
-    titleColor: 'text-blue-800',
-    messageColor: 'text-blue-700',
-    defaultDuration: 4000,
-  },
-  loading: {
-    icon: Clock,
-    bgColor: 'bg-gray-50 border-gray-200',
-    iconColor: 'text-gray-600',
-    titleColor: 'text-gray-800',
-    messageColor: 'text-gray-700',
-    defaultDuration: 0, // Persistent by default
-  },
-  offline: {
-    icon: WifiOff,
-    bgColor: 'bg-orange-50 border-orange-200',
-    iconColor: 'text-orange-600',
-    titleColor: 'text-orange-800',
-    messageColor: 'text-orange-700',
-    defaultDuration: 0, // Persistent by default
-  },
-} as const;
+// Toast configuration: square white slips, a stamp says what kind of slip it is
+const TOAST_CONFIG: Record<ToastType, { label: string; tone: StampTone; border: string; defaultDuration: number }> = {
+  success: { label: 'Tamam', tone: 'green', border: 'border-navy-900', defaultDuration: 4000 },
+  error: { label: 'Hata', tone: 'red', border: 'border-stamp-500', defaultDuration: 6000 },
+  warning: { label: 'Uyarı', tone: 'ochre', border: 'border-navy-900', defaultDuration: 5000 },
+  info: { label: 'Bilgi', tone: 'navy', border: 'border-navy-900', defaultDuration: 4000 },
+  loading: { label: 'Bekleyin', tone: 'muted', border: 'border-navy-900', defaultDuration: 0 }, // Persistent by default
+  offline: { label: 'Çevrimdışı', tone: 'ochre', border: 'border-navy-900', defaultDuration: 0 }, // Persistent by default
+};
 
 // Toast context
 interface ToastContextType {
@@ -105,7 +54,6 @@ const ToastItem: React.FC<ToastItemProps> = ({ toast, onRemove }) => {
   const [progress, setProgress] = useState(100);
 
   const config = TOAST_CONFIG[toast.type];
-  const Icon = config.icon;
 
   // Auto-dismiss timer
   useEffect(() => {
@@ -162,78 +110,57 @@ const ToastItem: React.FC<ToastItemProps> = ({ toast, onRemove }) => {
   return (
     <div
       className={clsx(
-        'toast-item transform transition-all duration-200 ease-out mb-2',
-        isVisible ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0',
-        isRemoving && 'scale-95'
+        'toast-item transition-[transform,opacity] duration-200 ease-out',
+        isVisible ? 'translate-x-0 opacity-100' : 'translate-x-4 opacity-0'
       )}
+      role={toast.type === 'error' ? 'alert' : 'status'}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
-      <div className={clsx(
-        'relative max-w-sm w-full rounded-lg border shadow-lg pointer-events-auto overflow-hidden',
-        config.bgColor
-      )}>
-        {/* Progress bar */}
+      <div
+        className={clsx(
+          'relative w-full sm:w-[22rem] border bg-coupon shadow-lg pointer-events-auto overflow-hidden',
+          config.border
+        )}
+      >
+        <div className="flex items-start gap-3 py-3 pl-4 pr-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <Stamp tone={config.tone}>{config.label}</Stamp>
+              {toast.type === 'loading' && <Loader2 className="h-4 w-4 animate-spin text-navy-700" aria-hidden="true" />}
+            </div>
+            <p className="mt-1.5 font-semibold leading-snug text-navy-900">{toast.title}</p>
+            {toast.message && <p className="mt-0.5 text-sm text-stock-700">{toast.message}</p>}
+            {toast.action && (
+              <button
+                type="button"
+                onClick={toast.action.onClick}
+                className="btn-secondary btn-sm mt-2.5"
+              >
+                {toast.action.label}
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleRemove}
+            aria-label="Bildirimi kapat"
+            className="inline-flex h-9 w-9 flex-shrink-0 items-center justify-center text-navy-700 hover:bg-navy-50 hover:text-navy-900"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Remaining time: a hairline along the tear edge */}
         {!toast.persistent && toast.duration !== 0 && (
-          <div className="absolute top-0 left-0 h-1 bg-black/10">
-            <div 
-              className="h-full bg-black/20 transition-all duration-100 ease-linear"
+          <div className="h-0.5 border-t border-dashed border-stock-300" aria-hidden="true">
+            <div
+              className={clsx('h-0.5 -mt-px transition-[width] duration-100 ease-linear', toast.type === 'error' ? 'bg-stamp-500' : 'bg-navy-900')}
               style={{ width: `${progress}%` }}
             />
           </div>
         )}
-
-        <div className="p-4">
-          <div className="flex items-start">
-            <div className="flex-shrink-0">
-              {toast.type === 'loading' ? (
-                <div className="animate-spin">
-                  <Icon className={clsx('w-5 h-5', config.iconColor)} />
-                </div>
-              ) : (
-                <Icon className={clsx('w-5 h-5', config.iconColor)} />
-              )}
-            </div>
-            
-            <div className="ml-3 flex-1 pt-0.5">
-              <p className={clsx('text-sm font-medium', config.titleColor)}>
-                {toast.title}
-              </p>
-              {toast.message && (
-                <p className={clsx('mt-1 text-sm', config.messageColor)}>
-                  {toast.message}
-                </p>
-              )}
-              
-              {toast.action && (
-                <div className="mt-3">
-                  <button
-                    onClick={toast.action.onClick}
-                    className={clsx(
-                      'text-sm font-medium transition-colors',
-                      config.titleColor,
-                      'hover:opacity-75'
-                    )}
-                  >
-                    {toast.action.label}
-                  </button>
-                </div>
-              )}
-            </div>
-            
-            <div className="flex-shrink-0 ml-4">
-              <button
-                onClick={handleRemove}
-                className={clsx(
-                  'inline-flex rounded-md p-1.5 transition-colors',
-                  'hover:bg-black/5 focus:outline-none focus:ring-2 focus:ring-black/10'
-                )}
-              >
-                <X className="w-4 h-4 text-gray-400" />
-              </button>
-            </div>
-          </div>
-        </div>
       </div>
     </div>
   );
@@ -249,9 +176,9 @@ const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onRemove }) => 
   if (toasts.length === 0) return null;
 
   return createPortal(
-    <div className="fixed inset-0 pointer-events-none z-50">
-      <div className="absolute top-4 right-4 max-h-screen overflow-hidden">
-        <div className="flex flex-col space-y-2">
+    <div className="fixed inset-0 pointer-events-none z-50" aria-live="polite">
+      <div className="absolute top-3 left-3 right-3 sm:left-auto sm:top-4 sm:right-4 max-h-screen overflow-hidden">
+        <div className="flex flex-col gap-2">
           {toasts.map(toast => (
             <ToastItem
               key={toast.id}
@@ -264,6 +191,18 @@ const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onRemove }) => 
     </div>,
     document.body
   );
+};
+
+// Bridge so non-React code (e.g. the global QueryCache onError) can raise toasts
+type ToastBridge = (toastData: Omit<Toast, 'id'>) => string;
+let toastBridge: ToastBridge | null = null;
+
+export const showGlobalToast = (toastData: Omit<Toast, 'id'>): void => {
+  if (toastBridge) {
+    toastBridge(toastData);
+  } else {
+    console.warn('[toast]', toastData.title, toastData.message ?? '');
+  }
 };
 
 // Toast provider component
@@ -307,6 +246,13 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       toast.id === id ? { ...toast, ...updates } : toast
     ));
   }, []);
+
+  useEffect(() => {
+    toastBridge = addToast;
+    return () => {
+      if (toastBridge === addToast) toastBridge = null;
+    };
+  }, [addToast]);
 
   const value = {
     toasts,
@@ -363,7 +309,7 @@ export const useToast = () => {
   const offline = useCallback((message?: string) => {
     return addToast({
       type: 'offline',
-      title: 'İnternet Bağlantısı Yok',
+      title: 'İnternet bağlantısı yok',
       message: message || 'İnternet bağlantınızı kontrol edin',
       persistent: true,
     });
@@ -439,7 +385,7 @@ export const useNetworkStatus = () => {
         toast.remove(offlineToastId);
         offlineToastId = null;
       }
-      toast.success('İnternet Bağlantısı Restore Edildi');
+      toast.success('İnternet bağlantısı geri geldi');
     };
 
     const handleOffline = () => {
